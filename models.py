@@ -1,5 +1,6 @@
 from pathlib import Path
 import sqlite3
+import psycopg
 import os
 from dotenv import load_dotenv
 
@@ -40,12 +41,15 @@ class TicketStore:
     Inc_def="INC0000001"
 
     def __init__(self):
-        connection=sqlite3.connect(Path(__file__).parent/(os.getenv("DB_NAME","ticketpilot.db")))
+       
+        connection=psycopg.connect(os.getenv("DATABSE_URL"))
         cursor=connection.cursor()
         cursor.execute("""CREATE TABLE IF NOT EXISTS ticket(number TEXT PRIMARY KEY,title TEXT,priority TEXT,status TEXT,category Text,reason Text)""")
         connection.commit()
 
         self.connection=connection
+
+
          
     def showall(self):
         cursor=self.connection.cursor()
@@ -82,7 +86,7 @@ class TicketStore:
     def filter_by_priority(self,p):
   
         cursor=self.connection.cursor()
-        cursor.execute("select * from ticket where priority=? order by number",(p.upper(),))
+        cursor.execute("select * from ticket where priority=%s order by number",(p.upper(),))
         tickets=cursor.fetchall()
         if len(tickets)==0:
             print("No Tickets found for Priority "+p)
@@ -95,7 +99,7 @@ class TicketStore:
     def close(self,number):
 
         cursor=self.connection.cursor()
-        cursor.execute("select status from ticket where number=?",(number,))
+        cursor.execute("select status from ticket where number=%s",(number,))
         ticket=cursor.fetchall()
         if len(ticket)==0:
             print(f"{number} NOT FOUND ")
@@ -106,7 +110,7 @@ class TicketStore:
         if ticket_status=="Closed":
             print(str(number)+" is already Closed")
             return 
-        cursor.execute("UPDATE ticket SET status='Closed' where number=?",(number,))
+        cursor.execute("UPDATE ticket SET status='Closed' where number=%s",(number,))
         self.connection.commit()
         print(str(number) +" is Closed")
 
@@ -139,7 +143,7 @@ class TicketStore:
         number=self.getinc()
         t=Ticket(number,title,priority,category=category,reason=reason)
         cursor=self.connection.cursor()
-        cursor.execute("INSERT INTO ticket(number,title,priority,status,category,reason) VALUES(?,?,?,?,?,?)",(t.number,t.title,t.priority,t.status,t.category,t.reason))
+        cursor.execute("INSERT INTO ticket(number,title,priority,status,category,reason) VALUES(%s,%s,%s,%s,%s,%s)",(t.number,t.title,t.priority,t.status,t.category,t.reason))
         self.connection.commit()
 
         return number
@@ -176,7 +180,7 @@ class TicketStore:
     def search(self,keyword):
         cursor=self.connection.cursor()
         keyword="%"+keyword+"%"
-        cursor.execute("select * from ticket where title LIKE ? order by number",(keyword,))
+        cursor.execute("select * from ticket where title ILIKE %s order by number",(keyword,))
         ticket=cursor.fetchall()
         if len(ticket)==0:
             print("No tickets Found with the given keyword")
@@ -187,7 +191,7 @@ class TicketStore:
     def similar_tickets(self,keyword):
         cursor=self.connection.cursor()
         keyword="%"+keyword+"%"
-        cursor.execute("SELECT * FROM TICKET WHERE TITLE LIKE ? AND STATUS = 'Open' ORDER BY NUMBER LIMIT 5",(keyword,))  
+        cursor.execute("SELECT * FROM TICKET WHERE TITLE ILIKE %s AND STATUS = 'Open' ORDER BY NUMBER LIMIT 5",(keyword,))  
         tickets=cursor.fetchall()
         tic=[]
         for i in tickets:
@@ -202,4 +206,4 @@ class TicketStore:
         return tic
 if __name__=="__main__":
     k= TicketStore()
-    print(k.similar_tickets("ZZZZZ"))
+    print(k.similar_tickets("outlook"))
