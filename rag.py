@@ -1,8 +1,9 @@
-from kb_index import embed_text,get_Collection
+from kb_index import embed_text,get_connection
 from dotenv import load_dotenv
 import os
 from google import genai
 import time
+import numpy as np
 
 load_dotenv()
 model=os.getenv("GEMINI_MODEL")
@@ -52,22 +53,21 @@ def answer_question(question):
 
 def search_kb(question,n=5):
     query_embedding=embed_text([question],"RETRIEVAL_QUERY")
-    collection=get_Collection()
-    if collection.count()==0:
-        return []
-    result=collection.query(query_embedding,n_results=n)
-    docs  = result["documents"][0]
-    metas = result["metadatas"][0]
-    dists = result["distances"][0]  
+    connection=get_connection()
+    cursor=connection.cursor()
+    cursor.execute("select kb_id,title,text,embedding<=>%s AS distance from kb_chunk ORDER BY DISTANCE LIMIT %s",(np.array(query_embedding[0]),n))
+    rows=(cursor.fetchall())
     final=[]
-    for doc,metadata,distance in zip(docs,metas,dists):
+    for i in rows:
         res={}
-        res["kb_id"]=metadata["kb_id"]
-        res["title"]=metadata["title"]
-        res["text"]=doc
-        res["distance"]=distance
+        res["kb_id"]=i[0]
+        res["title"]=i[1]
+        res["text"]=i[2]
+        res["distance"]=i[3]
         final.append(res)
+    connection.close()
     return final
+    
 
 if __name__=="__main__":
 

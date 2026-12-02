@@ -2,12 +2,15 @@ from kb_loader import load_articles
 import os
 from dotenv import load_dotenv
 from google import genai
-import chromadb
 from pathlib import Path
+import psycopg
+from pgvector.psycopg import register_vector
+import numpy as np
 
 
 load_dotenv()
 EMBED_MODEL=os.getenv("EMBED_MODEL")
+db_url=os.getenv("DATABSE_URL")
 client=genai.Client()
 
 def chunk_articles():
@@ -42,31 +45,37 @@ def similarity(a,b):
 def build_index():
     chunks=chunk_articles()
     texts=[]
-    ids=[]
-    metadatas=[]
     for i in chunks:
-        ids.append(i["id"])
         texts.append(i["text"])
-        meta_data={
-            "kb_id":i["kb_id"],
-            "title":i["title"]
-        }
-        metadatas.append(meta_data)
         
 
     vectors=embed_text(texts,"RETRIEVAL_DOCUMENT")
 
-    collection=get_Collection()
-    collection.upsert(ids=ids,documents=texts,embeddings=vectors,metadatas=metadatas)
-    print(collection.count())
-
+    connection=get_connection()
+    cursor=connection.cursor()
+    for i,j in zip(chunks,vectors):
+        cursor.execute("INSERT INTO kb_chunk(id,kb_id,title,text,embedding) VALUES(%s,%s,%s,%s,%s) ON CONFLICT (id) DO UPDATE SET kb_id = EXCLUDED.kb_id, title = EXCLUDED.title, text = EXCLUDED.text, embedding = EXCLUDED.embedding",(i["id"],i["kb_id"],i["title"],i["text"],np.array(j)))
+    connection.commit()
+    cursor.execute("select count(*) from kb_chunk")
+    print(cursor.fetchall())
+    connection.close()
 
 def get_Collection():
     ch=chromadb.PersistentClient(path=str(Path(__file__).parent/"chroma_db"))
     collection=ch.get_or_create_collection(name="kb_chunks")
     return collection
 
+def get_connection():
+    connection=psycopg.connect(db_url)
+    register_vector(connection)
+    return connection
+
+
+
+
 if __name__=="__main__":
+   
+
     build_index()
     
 """ k=["wifi not working","unable to connect to wifi","printer paper jam","I can't get online"]
