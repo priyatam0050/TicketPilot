@@ -92,6 +92,26 @@ TESTS = [
         "question": "my office parking badge isn't opening the basement boom barrier",
         "expected": None,
     },
+
+      # =========================================================================
+    # GROUP 4: EXACT TERMS AND NEW ARTICLES (4 tests)
+    # =========================================================================
+    {
+        "question": "what does Event ID 4740 mean",
+        "expected": "KB0009",  # Account lockout: Event ID 4740 in "If it still fails"
+    },
+    {
+        "question": "how do I reinstall the PVP-TAP-v9 adapter",
+        "expected": "KB0001",  # VPN error 809: PVP-TAP-v9 step
+    },
+    {
+        "question": "what are the Infoblox DNS server IPs",
+        "expected": "KB0006",  # DNS failure: 10.240.10.53 / .54
+    },
+    {
+        "question": "how do I order a new monitor",
+        "expected": "KB0018",  # Request a new laptop or accessory
+    },
 ]
 if __name__=="__main__":
    counter=0

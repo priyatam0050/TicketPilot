@@ -8,10 +8,14 @@ import numpy as np
 load_dotenv()
 model=os.getenv("GEMINI_MODEL")
 client =genai.Client()
+SEARCH_MODE="hybrid"
 RAG_INSTRUCTION="""
 You are the IT helpdesk assistant for PVP Corp. Answer only using the articles provided below.
 After each fact or step, cite the article in square brackets, like [KB0001].
-If the articles don’t contain the answer, say you don’t know and suggest raising a ticket. Never guess.
+If an article covers the topic, answer from it, even when the user’s wording or details differ. Say which situation the article is for.
+If the question is vague and several articles could fit, ask one short clarifying question, listing the options.
+Say you don’t know only when no article is about the topic. Then suggest raising a ticket, without naming a support group the articles don’t link to the question.
+When you say you don’t know, do not cite any article.
 Keep answers short. Use numbered steps where it helps."""
 
 def answer_question(question):
@@ -51,29 +55,78 @@ def answer_question(question):
 
 
 
-def search_kb(question,n=5):
+def vector_search(question,n=10):
     query_embedding=embed_text([question],"RETRIEVAL_QUERY")
     connection=get_connection()
     cursor=connection.cursor()
-    cursor.execute("select kb_id,title,text,embedding<=>%s AS distance from kb_chunk ORDER BY DISTANCE LIMIT %s",(np.array(query_embedding[0]),n))
+    cursor.execute("select id,kb_id,title,text,embedding<=>%s AS distance from kb_chunk ORDER BY DISTANCE LIMIT %s",(np.array(query_embedding[0]),n))
     rows=(cursor.fetchall())
     final=[]
     for i in rows:
         res={}
-        res["kb_id"]=i[0]
-        res["title"]=i[1]
-        res["text"]=i[2]
-        res["distance"]=i[3]
+        res["id"]=i[0]
+        res["kb_id"]=i[1]
+        res["title"]=i[2]
+        res["text"]=i[3]
+        res["distance"]=i[4]
+        final.append(res)
+    connection.close()
+    return final
+
+def keyword_search(question,n=10):
+    words=question.split()
+    search_text=" or ".join(words)
+    
+    connection=get_connection()
+    cursor=connection.cursor()
+    cursor.execute("SELECT id, kb_id, title, text, ts_rank(tsv, query) AS rank FROM kb_chunk, websearch_to_tsquery('english', %s) AS query WHERE tsv @@ query ORDER BY rank DESC LIMIT %s",(search_text,n))
+    rows=(cursor.fetchall())
+    final=[]
+    for i in rows:
+        res={}
+        res["id"]=i[0]
+        res["kb_id"]=i[1]
+        res["title"]=i[2]
+        res["text"]=i[3]
+        res["rank"]=i[4]
         final.append(res)
     connection.close()
     return final
     
+def search_kb(question,n=5):
+    if SEARCH_MODE=="vector":
+        return vector_search(question,n)
+
+    key_search=keyword_search(question)
+    vec_search=vector_search(question)
+    scores={}
+    
+    for position,chunk in enumerate(vec_search,start=1):
+        if chunk["id"] not in scores:
+            scores[chunk["id"]]={"chunk":chunk ,"score":0}
+        scores[chunk["id"]]["score"]+=1/(60+position)
+
+    for position,chunk in enumerate(key_search,start=1):
+        if chunk["id"] not in scores:
+            scores[chunk["id"]]={"chunk":chunk ,"score":0}
+        scores[chunk["id"]]["score"]+=1/(60+position)
+    ranked=sorted(scores.values() , key=lambda X:X["score"],reverse=True)
+    top=[]
+    for i in ranked[:n]:
+        top.append(i["chunk"])
+    return top
+
+
+
+
+    
+
+
+
 
 if __name__=="__main__":
-
-
-
-    question=['my vpn shows error 809 at home','internet keeps cutting out in meeting rooms','how long before my password expires','how do I order a new monitor']
+        
+    question=['my vpn shows error 809 at home','internet keeps cutting out in meeting rooms','how long before my password expires','how do I order a new monitor','what does Event ID 4740 mean','how do I reinstall the PVP-TAP-v9 adapter','what are the Infoblox DNS server IPs']
     for q in question:
         print("\n" + q)
         result=answer_question(q)
