@@ -1,5 +1,4 @@
-from pathlib import Path
-import sqlite3
+
 import psycopg
 import os
 from dotenv import load_dotenv
@@ -42,7 +41,7 @@ class TicketStore:
 
     def __init__(self):
        
-        connection=psycopg.connect(os.getenv("DATABSE_URL"))
+        connection=psycopg.connect(os.getenv("DATABASE_URL"),autocommit=True)
         cursor=connection.cursor()
         cursor.execute("""CREATE TABLE IF NOT EXISTS ticket(number TEXT PRIMARY KEY,title TEXT,priority TEXT,status TEXT,category Text,reason Text)""")
         connection.commit()

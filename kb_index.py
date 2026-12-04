@@ -6,11 +6,11 @@ from pathlib import Path
 import psycopg
 from pgvector.psycopg import register_vector
 import numpy as np
-
+import time
 
 load_dotenv()
 EMBED_MODEL=os.getenv("EMBED_MODEL")
-db_url=os.getenv("DATABSE_URL")
+db_url=os.getenv("DATABASE_URL")
 client=genai.Client()
 
 def chunk_articles():
@@ -60,14 +60,17 @@ def build_index():
     print(cursor.fetchall())
     connection.close()
 
-def get_Collection():
-    ch=chromadb.PersistentClient(path=str(Path(__file__).parent/"chroma_db"))
-    collection=ch.get_or_create_collection(name="kb_chunks")
-    return collection
+
 
 def get_connection():
-    connection=psycopg.connect(db_url)
+    connection=psycopg.connect(db_url,autocommit=True)
+    cursor=connection.cursor()
+    cursor.execute("CREATE EXTENSION IF NOT EXISTS vector")
     register_vector(connection)
+    cursor.execute("CREATE TABLE IF NOT EXISTS kb_chunk (id TEXT PRIMARY KEY, kb_id TEXT, title TEXT, text TEXT, embedding vector(3072))")
+    cursor.execute("ALTER TABLE kb_chunk ADD COLUMN IF NOT EXISTS tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', text)) STORED")
+    cursor.execute("CREATE INDEX IF NOT EXISTS kb_chunk_tsv_idx ON kb_chunk USING GIN (tsv)")
+
     return connection
 
 
@@ -77,15 +80,5 @@ if __name__=="__main__":
    
 
     build_index()
-    
-""" k=["wifi not working","unable to connect to wifi","printer paper jam","I can't get online"]
-    result=embed_text(k,"SEMANTIC_SIMILARITY")
-    print(len(result))
-    print(len(result[0]))
-    print(result[0][:5])
-    print(f"{k[1]} vs {k[2]} {similarity(result[1],result[2])}") 
-    print(f"{k[0]} vs {k[1]} {similarity(result[0],result[1])}")
-    print(f"{k[0]} vs {k[2]} {similarity(result[0],result[2])}")
-    print(f"{k[2]} vs {k[3]} {similarity(result[2],result[3])}")
-    print(f"{k[0]} vs {k[3]} {similarity(result[0],result[3])}") """
+
 

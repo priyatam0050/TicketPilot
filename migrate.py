@@ -10,7 +10,7 @@ cursor=connection.cursor()
 cursor.execute("Select * from ticket")
 data=cursor.fetchall()
 
-postgres_url=os.getenv("DATABSE_URL")
+postgres_url=os.getenv("DATABASE_URL")
 connection=psycopg.connect(postgres_url)
 cursor=connection.cursor()
 
