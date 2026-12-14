@@ -2,7 +2,7 @@
 from models import TicketStore
 from importer import get_tickets_from_api
 from rag import answer_question
-
+from agent import process_ticket
 store=TicketStore()
 flag=True
 from llm import classify_tickets_with_tools
@@ -67,6 +67,23 @@ while(flag):
                 print("Please Enter Valid priority from below list")
                 for i in pr:
                     print(i)
+        print("Assigning to the right Team ..... ")
+       
+        
+        process_ticket(number,title)
+        ticket_details=store.get_ticket(number)
+        if ticket_details:
+            team=ticket_details["assignment_group"]
+            confidence=ticket_details["confidence"]
+            reason=ticket_details["assign_reason"]
+            if team=="Service Desk Triage":
+                print("!! Sent to Human Review - "+reason)
+            else:
+                print(f"Team : {team}\nConfidence : {confidence} \nReason :{reason}")
+        
+        
+
+        
 
     elif in1=="2":
        store.showall()

@@ -8,13 +8,17 @@ load_dotenv()
 class Ticket:
     Allowed_priority=["P1","P2","P3","P4"]
 
-    def __init__(self,number,title,priority="P4",status="Open",category="",reason=""):
+    def __init__(self,number,title,priority="P4",status="Open",category="",reason="",assignment_group="",confidence="",assign_reason=""):
         self.number=number
         self.title=title
         self.priority=priority
         self.status=status
         self.category=category
         self.reason=reason
+        self.assignment_group=assignment_group
+        self.confidence=confidence
+        self.assign_reason=assign_reason
+
 
     @property
     def priority(self):
@@ -33,7 +37,7 @@ class Ticket:
             self.status="Closed"
             print(self.number+" is closed")
     def __str__(self):
-        return (f"{self.number} | {self.title} | {self.priority} | {self.status} | {self.category}")
+        return (f"{self.number} | {self.title} | {self.priority} | {self.status} | {self.category} |{self.assignment_group} | {self.confidence} | {self.assign_reason}")
     
 class TicketStore:
 
@@ -44,30 +48,107 @@ class TicketStore:
         connection=psycopg.connect(os.getenv("DATABASE_URL"),autocommit=True)
         cursor=connection.cursor()
         cursor.execute("""CREATE TABLE IF NOT EXISTS ticket(number TEXT PRIMARY KEY,title TEXT,priority TEXT,status TEXT,category Text,reason Text)""")
+        cursor.execute("CREATE TABLE IF NOT EXISTS assignment_group (name TEXT PRIMARY KEY, description TEXT, examples TEXT)")
+        cursor.execute("ALTER TABLE ticket ADD COLUMN IF NOT EXISTS assign_reason text")
+        cursor.execute("ALTER TABLE ticket ADD COLUMN IF NOT EXISTS confidence text")
+        cursor.execute("ALTER TABLE ticket ADD COLUMN IF NOT EXISTS assignment_group text")
+
         connection.commit()
 
         self.connection=connection
 
+    def list_groups(self):
+        cursor=self.connection.cursor()
+        final_grp=[]
+        cursor.execute("select name,description,examples from assignment_group  ORDER BY name")
+        rows= cursor.fetchall()
+        if len(rows)==0:
+            return []
+        for i in rows:
+            group={}
+            group["name"]=i[0]
+            group["description"]=i[1]
+            group["examples"]=i[2]
+            final_grp.append(group)
+        return final_grp
+    
+    def get_ticket(self,number):
+        cursor=self.connection.cursor()
+        cursor.execute("select number,title,priority,status,category,assignment_group,confidence,assign_reason from ticket where number=%s",(number,))
+        db_result=cursor.fetchall()
+        result={}
+        if len(db_result)==0:
+            return None
+        for i in db_result:
+            result["number"]=i[0]
+            result["title"]=i[1]
+            result["priority"]=i[2]
+            result["status"]=i[3]
+            result["category"]=i[4]
+            result["assignment_group"]=i[5]
+            result["confidence"]=i[6]
+            result["assign_reason"]=i[7]
+        return result
+
+    
+    def assign(self,number,group,confidence,reason):
+
+        cursor=self.connection.cursor()
+        cursor.execute("select number from ticket where number=%s",(number,))
+        ticket=cursor.fetchall()
+        result=number +" is assigned to "+group
+        if len(ticket)==0:
+            result=number+" not found"
+            return result
+
+        grp=self.list_groups()
+        grp_names=[]
+       
+        for i in grp:
+            grp_names.append(i["name"])
+           
+        conf=["High","Low","Medium"]
+        result=number+" is assigned to "+group
+        if group not in grp_names:
+            result=group+" is not in the defined teams \n"+",".join(grp_names)
+            return result
+        if confidence not in conf:
+            result=confidence+" is not the defined List\n"+",".join(conf)
+            return result
+        
+        cursor.execute("UPDATE ticket SET assignment_group=%s,confidence=%s,assign_reason=%s WHERE number=%s",(group,confidence,reason,number))
+        self.connection.commit()
+        return result
+    
+    def escalate(self,number,reason):
+        group="Service Desk Triage"
+        confidence="Low"
+        reason="Escalated by AI: " + reason
+        return self.assign(number,group,confidence,reason)
+
+    
+    
+    
+       
 
          
     def showall(self):
         cursor=self.connection.cursor()
-        cursor.execute("SELECT * from ticket order by number")
+        cursor.execute("SELECT number, title, priority, status, category, reason, assignment_group, confidence, assign_reason from ticket order by number")
         ticket=cursor.fetchall()
         if len(ticket)==0:
             print("No Tickets found")
             return
         for i in ticket:
-            
-            ticket_instance=Ticket(i[0],i[1],i[2],i[3],i[4],i[5])
+            ticket_instance=Ticket(i[0],i[1],i[2],i[3],i[4],i[5],i[6],i[7],i[8])
             print(ticket_instance)
 
     def list_tickets(self):
         cursor=self.connection.cursor()
-        cursor.execute("SELECT * from ticket order by number")
+        cursor.execute("SELECT number, title, priority, status, category, reason, assignment_group, confidence, assign_reason from ticket order by number")
         ticket=cursor.fetchall()
         if len(ticket)==0:
-            return ("No Tickets found")
+            return []
         ticket_list=[]
         for i in ticket:
             tic={}
@@ -77,6 +158,9 @@ class TicketStore:
             tic["Status"]=i[3]
             tic["Category"]=i[4]
             tic["Reason"]=i[5]
+            tic["Team"]=i[6]
+            tic["Confidence"]=i[7]
+            tic["Assign Reason"]=i[8]
             ticket_list.append(tic)
         return ticket_list
 
@@ -138,6 +222,12 @@ class TicketStore:
         self.connection.close()
         return
         
+    def delete(self,number):
+
+        cursor=self.connection.cursor()
+        cursor.execute("delete from ticket where number=%s",(number,))
+        self.connection.commit()
+
     def create(self,title,priority,category="",reason=""):
         number=self.getinc()
         t=Ticket(number,title,priority,category=category,reason=reason)
@@ -205,4 +295,7 @@ class TicketStore:
         return tic
 if __name__=="__main__":
     k= TicketStore()
-    print(k.similar_tickets("outlook"))
+    #print(k.similar_tickets("outlook"))
+    print(k.get_ticket('INC0000128'))
+    
+    #print(k.escalate("INC0000002","could be Network or Security"))

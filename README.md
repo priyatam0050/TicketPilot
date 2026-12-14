@@ -2,28 +2,29 @@
 
 An IT support ticket assistant, built from scratch in Python, one version at a time.
 
-**End goal:** pass in a ticket's details, and AI sets the priority and auto-assigns it to the right team.
+**Goal (reached in v4.0):** pass in a ticket's details, and AI sets the priority and auto-assigns it to the right team, or hands it to a human when unsure.
 
 ---
 
-## Current version: v3.0
+## Current version: v4.0
 
-**TicketPilot now runs on one PostgreSQL database, with hybrid search.** Tickets, knowledge base articles and their embeddings all live in PostgreSQL (with the pgvector extension). Ask KB finds articles by combining **keyword search** and **search by meaning**, then answers only from them, with citations.
+**TicketPilot now triages tickets end to end.** When a ticket is created, the AI sets its priority, then an **AI agent picks the right support team** and assigns it, with a confidence level and a one-sentence reason. When the ticket is too vague, or could belong to more than one team, the agent **escalates it to a human** instead of guessing.
 
-### What's new in v3.0
+### What's new in v4.0
 
-- **One database for everything**: SQLite (tickets) and Chroma (KB embeddings) replaced by a single cloud PostgreSQL database ([Neon](https://neon.tech))
-- **pgvector**: KB embeddings stored in a `vector(3072)` column; retrieval is one SQL query ordered by distance
-- **Hybrid search**: PostgreSQL full-text (keyword) search and vector search, merged with **Reciprocal Rank Fusion**
-- **Better answers to vague questions**: instead of refusing, the assistant asks a short clarifying question and offers the matching articles
-- **Measured**: 21 labelled test questions, scored for retrieval, answers and refusals, comparing vector-only and hybrid search
-- **One-step setup**: `python kb_index.py` creates the extension, tables and indexes on a fresh database, then loads the KB
+- **Auto-assign agent**: an LLM with 5 tools (look up teams, search the KB, find similar tickets, assign, escalate) that decides which tools to call and in what order
+- **Escalates when unsure**: vague or multi-team tickets go to a **Service Desk Triage** queue for a human, with the reason why
+- **Guardrails in code**: the agent's choices are validated before anything is saved (real team, valid confidence, existing ticket), a round limit stops it from looping, and a fallback escalates any ticket it couldn't decide on
+- **7 support teams** stored in PostgreSQL, each with a description the agent reads to decide
+- **Measured**: 24 labelled test tickets, including 6 hard ones; **0 wrong assignments** after one round of fixes
+- **Streamlit**: Team and Confidence columns, a team filter, and a **Needs review** count
 
 ### All features
 
-- **Ask KB**: answers support questions from 20 KB articles, citing sources like `[KB0001]`, and says "I don't know" when the KB doesn't cover it
+- **Auto-assign** (v4.0): the agent routes each new ticket to one of 7 teams, or escalates it to a human
 - **AI-assisted Create**: the AI suggests category, priority and reason; you accept or override
-- **Tool calling**: before classifying, the AI looks up similar open tickets to spot duplicates and likely outages
+- **Ask KB**: answers support questions from 20 KB articles with hybrid search, citing sources like `[KB0001]`, and says "I don't know" when the KB doesn't cover it
+- **Tool calling**: the AI looks up similar open tickets to spot duplicates and likely outages
 - **AI-classified Import**, with structured JSON output checked by Pydantic
 - **Retry with backoff** and safe fallbacks when the AI is unavailable
 - View, Filter, Search, Close, and a Report by priority, status and category
@@ -31,29 +32,60 @@ An IT support ticket assistant, built from scratch in Python, one version at a t
 
 ### Demo
 
-```
-8. ASK KB
-Please enter your Question
-what are the Infoblox DNS server IPs
-
-PVP Corp's internal Infoblox DNS resolvers are 10.240.10.53 and 10.240.10.54 [KB0006].
-Sources : KB0006
-```
-
-A vague question gets a clarifying question instead of a guess:
+A clear ticket is assigned. The trace shows each tool the agent chose:
 
 ```
-wifi not working
-
-Which situation are you experiencing?
-1. Wi-Fi keeps dropping in the office [KB0003]
-2. Cannot reach internal sites (DNS resolution failure) [KB0006]
-Sources : KB0003,KB0006
+Please enter Title
+Outlook keeps crashing when I open it
+AI Suggests Category = Software, Priority = P2
+INC0000135 Created Succesfully
+Assigning to the right Team .....
+Round 0 → list_groups {}
+Round 1 → assign_ticket {'confidence': 'High', 'group': 'Messaging & Collaboration Team', ...}
+Team : Messaging & Collaboration Team
+Confidence : High
+Reason : Messaging & Collaboration Team handles all Outlook issues, including crashes.
 ```
 
-The knowledge base belongs to a made-up company, PVP Corp. Details like `PVP-SecureConnect`, `vpn2.pvpcom.com` and the Infoblox IPs exist only in these articles, so when an answer contains them, it came from the KB and not from the model's memory.
+A vague ticket goes to a human instead of a guess:
+
+```
+something is not working, please help
+Round 0 → list_groups {}
+Round 1 → escalate_ticket {'reason': "...completely vague and could refer to any IT issue."}
+!! Sent to Human Review - Escalated by AI: The ticket title 'something is not working, please help' is completely vague and could refer to any IT issue.
+```
+
+A ticket that spans two teams is escalated too:
+
+```
+VPN won't connect and Outlook isn't syncing
+Round 1 → escalate_ticket {'reason': 'Ticket involves both VPN connectivity (Network Team) and Outlook syncing (Messaging & Collaboration Team)...'}
+```
+
+The knowledge base and teams belong to a made-up company, PVP Corp. Details like `PVP-SecureConnect`, `vpn2.pvpcom.com` and the Infoblox IPs exist only in these articles, so when an answer contains them, it came from the KB and not from the model's memory.
 
 <!-- Add a screenshot here: ![TicketPilot demo](screenshot.png) -->
+
+---
+
+## How the auto-assign agent works
+
+```
+new ticket ─► AI ─► "call list_groups"   ─► code runs it ─► 7 teams back to the AI
+               ─► "call search_kb"       ─► code runs it ─► KB articles back
+               ─► "call similar_tickets" ─► code runs it ─► open tickets back
+               ─► "call assign_ticket"   ─► code VALIDATES, then saves ─► done ✅
+                  (or "call escalate_ticket" ─► Service Desk Triage ─► a human decides)
+```
+
+1. **The AI chooses the order.** The code doesn't script the steps. Each round, the AI asks for one or more tools, the code runs them and sends the results back, and the AI decides what to do next. A clear ticket takes 2 rounds; an unclear one may search the KB first.
+2. **Read tools vs action tools.** `list_groups`, `search_kb` and `similar_tickets` only look things up. `assign_ticket` and `escalate_ticket` change data, so the code validates them first: the team must exist, the confidence must be High, Medium or Low, and the ticket must exist. An invalid choice is returned to the AI as an error message it can correct.
+3. **The AI can't choose which ticket to change.** The ticket number is passed in by the code, not by the AI, so a mistake can never touch another ticket.
+4. **Escalate rather than guess.** The instructions and tool descriptions tell the agent to escalate when a ticket is vague or fits more than one team. A wrong assignment sends a ticket to the wrong team and wastes their time; an escalation costs one human look.
+5. **The code guarantees an outcome.** The loop stops as soon as the agent assigns or escalates, or after 7 rounds. If the agent stops without deciding, the code escalates the ticket itself, so **every ticket ends up with a team**.
+
+The team descriptions live in the `assignment_group` table. They are the most important input: the eval's one wrong assignment was fixed by adding a single phrase to a description.
 
 ---
 
@@ -88,6 +120,29 @@ Each covers the other's blind spot.
 ---
 
 ## How well does it work?
+
+### Auto-assign agent (v4.0)
+
+24 labelled test tickets: 12 clear ones (2 per team), 3 vague ones, 3 boundary cases ("my account was hacked", "Outlook crashes after the Windows update") and **6 hard ones** written the way users really write, without the keywords from the team descriptions ("New joiner starting Monday needs all accounts set up", "I left my company laptop in a taxi", "VPN won't connect and Outlook isn't syncing"). Each test ticket is created, processed, checked and then deleted, so the eval leaves no data behind.
+
+| Run | Correct team | Vague/multi-team escalated | Wrong assignments ⚠️ | Over-escalated |
+|---|---|---|---|---|
+| First set (18 tickets) | 18/18 | – | 0 | 0 |
+| + 6 hard tickets | 18/20 | 4/4 | 1 | 1 |
+| **After 2 fixes** | **19/20** | **4/4** | **0** | 1 |
+
+**Wrong assignments are the number that matters most.** A wrong team bounces the ticket around; an escalation is a safe failure that costs one human look.
+
+**What the first perfect score taught me:** 4 of the first 18 test tickets used the same wording as the team examples, so the agent was matching words rather than understanding. Hard tickets without those keywords exposed two real problems:
+
+| Failure | Cause | Fix |
+|---|---|---|
+| "New joiner… needs all accounts set up" was escalated by the fallback | The agent replied with text instead of deciding | Instruction: "Never reply with plain text or ask the user questions. Always finish by calling assign_ticket or escalate_ticket." |
+| "I left my company laptop in a taxi" went to Hardware with **High** confidence | Lost devices weren't in any team description | Added "lost or stolen devices (risk of data exposure)" to Information Security |
+
+**The remaining miss is a judgement call, and the same ticket passed in the previous run:** "Microsoft Teams calendar invites are not syncing" was escalated as "could be Messaging (calendar sync) or Desktop (Teams app)". The model doesn't give the same answer every time, so one run is a sample, not a final score. I stopped tuning here on purpose: changing descriptions until every test passes would fit the agent to these 24 tickets, not to real users.
+
+Run it yourself with `python agent_eval.py` (it pauses between tickets to stay within the free-tier rate limit).
 
 ### Ask KB (v3.0)
 
@@ -164,12 +219,15 @@ cp .env.example .env
 #    (creates the pgvector extension, tables and indexes, then indexes the KB articles)
 python3 kb_index.py
 
-# 6. Run the terminal app, or the web page
+# 6. Load the 7 support teams the agent assigns to
+python3 seed_groups.py
+
+# 7. Run the terminal app, or the web page
 python3 main.py
 streamlit run app.py
 ```
 
-**Tickets:** the `ticket` table is created automatically on first run. `migrate.py` is the one-time script I used to copy existing tickets from the old SQLite database.
+**Tickets:** the `ticket` and `assignment_group` tables (and the v4.0 columns `assignment_group`, `confidence`, `assign_reason`) are created automatically on first run. `migrate.py` is the one-time script I used to copy existing tickets from the old SQLite database.
 
 ### Settings (`.env`)
 
@@ -191,14 +249,17 @@ streamlit run app.py
 ```
 TicketPilot/
 ├── main.py            # Terminal menu: takes user input and calls everything else
-├── app.py             # Web page (Streamlit): Ask KB and Tickets tabs
+├── app.py             # Web page (Streamlit): Ask KB and Tickets tabs, team filter, Needs review count
+├── agent.py           # Auto-assign agent: instructions, 5 tool definitions, run_tool, process_ticket (the loop)
+├── agent_eval.py      # 24 labelled test tickets: scores correct team, escalations, wrong assignments
+├── seed_groups.py     # Loads the 7 support teams and their descriptions into assignment_group
 ├── rag.py             # Ask KB: vector_search, keyword_search, search_kb (hybrid, RRF), answer_question
 ├── rag_eval.py        # 24 labelled test questions: scores retrieval, answers and refusals
 ├── kb_index.py        # Database setup + indexing: chunks articles, creates embeddings, stores them in kb_chunk
 ├── kb_loader.py       # Reads the KB articles from the KB folder
 ├── KB/                # Knowledge base articles (KB0001.md, ...), one file per article
 ├── llm.py             # Ticket classification: system instruction, tool calling, retry, evaluation
-├── models.py          # Ticket (one ticket) and TicketStore (PostgreSQL storage)
+├── models.py          # Ticket (one ticket) and TicketStore (PostgreSQL storage, assign/escalate with validation)
 ├── importer.py        # Fetches posts from the API, classifies them, maps them to tickets
 ├── schema.py          # Pydantic models: TicketIn (incoming data), TicketClassification (AI reply)
 ├── migrate.py         # One-time copy of tickets from SQLite to PostgreSQL
@@ -211,26 +272,32 @@ TicketPilot/
 
 | Part | Responsibility |
 |---|---|
-| `TicketStore` | The only part that touches the `ticket` table. Moving it from SQLite to PostgreSQL needed no changes in `main.py`, `app.py` or `llm.py`. |
+| `TicketStore` | The only part that touches the `ticket` and `assignment_group` tables. Moving it from SQLite to PostgreSQL needed no changes in `main.py`, `app.py` or `llm.py`. |
+| `assign` / `escalate` | The only way a team gets saved. `assign` checks the ticket, team and confidence first; `escalate` is `assign` to Service Desk Triage with Low confidence and the AI's reason. |
+| `run_tool` | Maps the tool name the AI asks for to the Python function, and returns errors as text instead of crashing, so the AI can read them. |
+| `process_ticket` | The agent loop: sends all tool results back each round, stops on assign/escalate or after 7 rounds, and escalates if no decision was made. |
 | `get_connection()` | The one place that connects to the KB tables, and creates them if they don't exist. |
 | `vector_search` / `keyword_search` | One search each, both returning the same chunk shape. |
 | `search_kb` | Merges the two with Reciprocal Rank Fusion. Returns the same shape as in v2.0, so `answer_question` didn't change. |
 | `answer_question` | Builds the prompt, asks the model, and returns the answer with the sources it cited. Always returns the same shape, even on failure. |
 
-The AI never touches the database directly. It only suggests or asks; the code decides what runs.
+The AI never touches the database directly. It only asks for tools; the code validates and decides what runs. **The AI decides, the code guarantees.**
 
 ---
 
 ## Known limitations
 
-- **Answers vary between runs** (19–21/21 on the same test), and the model is sometimes over-cautious on very vague questions.
-- **No follow-up conversation.** When Ask KB asks a clarifying question, the user can't reply to it: each question starts fresh, with no memory. Planned for the agent in v4.0.
+- **Answers vary between runs.** The same ticket can be assigned in one run and escalated in the next (seen in the eval), and Ask KB scores 19–21/21 on the same test.
+- **Confidence is almost always "High"**, so it doesn't yet separate sure decisions from shaky ones. Better calibration (or a confidence threshold) is future work.
+- **Each ticket takes 2–5 AI calls**, which adds a few seconds and counts against the free-tier rate limit; the eval pauses 10 seconds between tickets.
+- **No follow-up conversation.** The agent can't ask the user for details; it escalates instead. Ask KB's clarifying questions can't be answered either.
+- **Small test sets** (24 tickets, 24 questions), partly written by me, and some expected answers are judgement calls.
+- **Tickets created before v4.0 have no team**; only new tickets are auto-assigned. Imported tickets aren't auto-assigned yet.
 - **Rate limits.** The free Gemini tier allows 100 embedding requests per minute, and `kb_index.py` embeds all chunks in one go. Fine for 80 chunks; a bigger KB needs batching with pauses.
-- **One long-lived ticket connection.** `TicketStore` keeps one connection open for the whole session, and a cloud database may close it after long inactivity. A connection pool or automatic reconnect fits v5.0.
+- **Long-lived connections.** Each part keeps one connection open, and a cloud database may close it after long inactivity. A connection pool or automatic reconnect fits v5.0.
 - **No vector index.** pgvector's indexes support up to 2000 dimensions; these embeddings have 3072. With 80 chunks, checking every row takes milliseconds, but a large KB would need smaller embeddings and an index.
 - **Similar-ticket lookup still uses `ILIKE`** (keyword matching), so spelling differences can hide duplicates.
-- **The test set is small** (24 questions), and the expected article for a vague question is partly a judgement call.
-- Priority is decided from the title alone. Importing twice creates duplicate tickets.
+- Priority and team are decided from the title alone. Importing twice creates duplicate tickets.
 
 ---
 
@@ -243,13 +310,25 @@ The AI never touches the database directly. It only suggests or asks; the code d
 | **v1.0** ✅ | **AI sets the priority** and category, with a reason and human override |
 | **v2.0** ✅ | **Answers support questions from a knowledge base**, with citations (RAG) |
 | **v3.0** ✅ | **PostgreSQL + pgvector**, hybrid search, measured answer quality |
-| v4.0 | **AI agent auto-assigns tickets** to the right team, and escalates to a human when unsure |
+| **v4.0** ✅ | **AI agent auto-assigns tickets** to the right team, and escalates to a human when unsure |
 | v5.0 | Web API, deployed on the cloud |
 | v6.0 | Works with AI assistants through MCP |
 
 ---
 
 ## What I learned
+
+### v4.0
+- **What makes an agent**: an LLM, tools and a loop. The AI chooses the next tool each round; my code runs it and sends the result back until it decides
+- **Tool design**: the description tells the AI *when* to use a tool; `enum` limits values; giving the AI only the inputs it needs (no ticket number) limits what a mistake can break
+- **Read tools vs action tools**, and **validating AI output** before it touches the database
+- **Guardrails**: a round limit, a stop flag that exits both loops, and a deterministic fallback, so every ticket is routed even when the AI misbehaves
+- **Sending several tool results in one round** (the AI sometimes asks for two tools at once)
+- **Evaluating an agent**: separating safe failures (over-escalation) from dangerous ones (wrong team); spotting **data leakage** when a perfect score came from test tickets that copied the team examples; adding hard cases; checking for regressions after each fix; and stopping before **overfitting** to the test set
+- **LLMs aren't deterministic**: one eval run is a sample
+- **Python**: `try` / `except` / `finally` so test data is always cleaned up; `break` only exits the innermost loop; a trailing comma makes a tuple and `{ "text" }` makes a set
+- **SQL**: `CREATE TABLE IF NOT EXISTS` never changes an existing table (use `ALTER TABLE … ADD COLUMN IF NOT EXISTS`); `SELECT *` with index numbers silently mixed up two columns, so I name columns now
+- **Streamlit** reruns the whole script on every click; `@st.cache_resource` keeps one database connection
 
 ### v3.0
 - **PostgreSQL** with `psycopg`: `%s` placeholders, `ILIKE` for case-insensitive search, `ON CONFLICT` for safe re-runs
