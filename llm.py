@@ -10,6 +10,8 @@ load_dotenv()
 name=os.getenv("GEMINI_MODEL")
 ticket=TicketStore()
 client=genai.Client()
+import logging
+logger = logging.getLogger(__name__)
 SIMILAR_TOOL={
 
      "type":"function",
@@ -141,6 +143,7 @@ def classify_tickets(title):
              return None
         except Exception as e:
             print(f"AI error .... Retrying in {wait}s...")
+            
             time.sleep(wait)
             wait=wait*2
     print("AI Unavailable after 3 tries")
@@ -148,7 +151,7 @@ def classify_tickets(title):
 def classify_tickets_with_tools(title):
 
     wait=2
-    for i in range(3):
+    for attempt in range(3):
         try:
             flag_tool=False
             #print("Classifying...")
@@ -164,7 +167,7 @@ def classify_tickets_with_tools(title):
                             "call_id": i.id,
                             "result":  [{"type": "text", "text": sim_ticket}]
                         }]
-                        print(f"Checking similar tickets with the keyword : "+i.arguments["keyword"])
+                        logger.info(f"Checking similar tickets with the keyword : "+i.arguments["keyword"])
                         final=client.interactions.create(model=name,system_instruction=SYSTEM_INSTRUCTION,previous_interaction_id=interaction.id,input=tool_reply,response_format={"type": "text", "mime_type": "application/json", "schema": TicketClassification.model_json_schema()})
                         result=final.output_text
                         ai_result=TicketClassification.model_validate_json(result)
@@ -175,12 +178,14 @@ def classify_tickets_with_tools(title):
                     ai_result=TicketClassification.model_validate_json(result)
                     return ai_result
         except ValidationError:
+            logger.warning("classify returned invalid JSON")
             return None
         except Exception as e:
-            print(f"AI error .... Retrying in {wait}s...")
+            logger.warning(f"classify attempt {attempt} failed: {e} — retrying in {wait}s")
             time.sleep(wait)
             wait=wait*2
-    print("AI Unavailable after 3 tries")
+    logger.error("AI unavailable after 3 tries")
+    
     return None
 
                 

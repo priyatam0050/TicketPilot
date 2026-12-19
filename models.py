@@ -99,7 +99,7 @@ class TicketStore:
         result=number +" is assigned to "+group
         if len(ticket)==0:
             result=number+" not found"
-            return result
+            return {"success":False,"message":result}
 
         grp=self.list_groups()
         grp_names=[]
@@ -111,14 +111,14 @@ class TicketStore:
         result=number+" is assigned to "+group
         if group not in grp_names:
             result=group+" is not in the defined teams \n"+",".join(grp_names)
-            return result
+            return {"success":False,"message":result}
         if confidence not in conf:
             result=confidence+" is not the defined List\n"+",".join(conf)
-            return result
+            return {"success":False,"message":result}
         
         cursor.execute("UPDATE ticket SET assignment_group=%s,confidence=%s,assign_reason=%s WHERE number=%s",(group,confidence,reason,number))
         self.connection.commit()
-        return result
+        return {"success":True,"message":result}
     
     def escalate(self,number,reason):
         group="Service Desk Triage"
@@ -296,6 +296,6 @@ class TicketStore:
 if __name__=="__main__":
     k= TicketStore()
     #print(k.similar_tickets("outlook"))
-    print(k.get_ticket('INC0000128'))
+    #print(k.get_ticket('INC0000128'))
     
     #print(k.escalate("INC0000002","could be Network or Security"))

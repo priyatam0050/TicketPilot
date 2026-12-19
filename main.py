@@ -2,10 +2,17 @@
 from models import TicketStore
 from importer import get_tickets_from_api
 from rag import answer_question
-from agent import process_ticket
+
+import logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
 store=TicketStore()
 flag=True
-from llm import classify_tickets_with_tools
+from ticket_service import suggest,create_and_assign
 
 pr=["P1","P2","P3","P4"]
 while(flag):
@@ -40,38 +47,27 @@ while(flag):
             print("Please enter a valid Title")
             title=input().strip()
         print("ASKING AI ...")
-        result_ai=classify_tickets_with_tools(title)
-        if result_ai is None:
-            print("AI unavailable, default priority P4")
-            ai_category="Unclassified"
-            ai_priority="P4"
-            ai_reason="AI Unavailable"
-        else:
-            ai_category=result_ai.category
-            ai_priority=result_ai.priority
-            ai_reason=result_ai.reason
-            print(f"AI Suggests Category = {result_ai.category}, Priority = {result_ai.priority} , Reason = {result_ai.reason}")
+        category,priority,reason=suggest(title)
+        print(f"AI Suggests Category = {category}, Priority = {priority} , Reason = {reason}")
         
 
         while True:
             try:
                 print("Please enter to accept AI Priority or Type P1-P4 to Overide")
-                priority=(input()).upper().strip()
-                if priority=='':
-                    number=store.create(title,ai_priority,ai_category,ai_reason)
+                user_priority=(input()).upper().strip()
+                print("Assigning to the right Team ..... ")
+                if user_priority=='':
+                    ticket_details=create_and_assign(store,title,category,priority,reason)
                 else:
-                     number=store.create(title,priority,ai_category,ai_reason)
-                print(number+" Created Succesfully")
+                     ticket_details=create_and_assign(store,title,category,user_priority,reason)
+                print(f"{ticket_details["number"]} Created Succesfully")
                 break
             except ValueError:
                 print("Please Enter Valid priority from below list")
                 for i in pr:
                     print(i)
-        print("Assigning to the right Team ..... ")
-       
         
-        process_ticket(number,title)
-        ticket_details=store.get_ticket(number)
+       
         if ticket_details:
             team=ticket_details["assignment_group"]
             confidence=ticket_details["confidence"]

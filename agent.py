@@ -3,6 +3,11 @@ from models import TicketStore
 from rag import search_kb
 from llm import client,name
 import json
+import logging
+logger = logging.getLogger(__name__)
+
+
+
 AGENT_INSTRUCTIONS= """Role: “You are an IT service desk triage agent for PVP Corp.”
 Process: first list_groups. If the issue is unclear, use search_kb. Optionally use similar_tickets to spot duplicates.
 Finish: always end with exactly one assign_ticket or escalate_ticket.
@@ -118,24 +123,26 @@ def process_ticket(number,title):
         for i in interaction.steps:
            
             if i.type=="function_call":
-                print("Round", k, "→", i.name, i.arguments)
+                logger.info(f"Round {k} → {i.name} {i.arguments}")
+                result = run_tool(i.name, i.arguments, number)
                 tools_reply.append({
                         "type": "function_result",
                         "name": i.name,
                         "call_id": i.id,
-                        "result":  json.dumps(run_tool(i.name,i.arguments,number))
+                        "result":  json.dumps(result)
                 })
-                if i.name=="assign_ticket" or i.name=="escalate_ticket":
+                if (i.name=="assign_ticket" or i.name=="escalate_ticket") and (isinstance(result,dict) and result.get("success")):
                      done=True
                      break
         if done==True:
              break
         if (tools_reply)==[]:
-                print(f"AI’s text : {interaction.output_text}")
+                logger.warning(f"AI’s text : {interaction.output_text}")
                 break
         interaction=client.interactions.create(model=name,system_instruction=AGENT_INSTRUCTIONS,previous_interaction_id=interaction.id,input=tools_reply,tools=AGENT_TOOLS)
         
      if not done:
+          logger.error(f"{number}: agent did not reach a decision, escalated")
           store.escalate(number,"Agent did not reach a decision")
      return done
           
@@ -149,20 +156,20 @@ def process_ticket(number,title):
 
 
 if __name__=="__main__":
+     pass
      #print(len(AGENT_TOOLS))
      #print(run_tool("list_groups", {}, None))
      #print(run_tool("similar_tickets", {"keyword": "outlook"}, None))
      #print(run_tool("assign_ticket", {"group":"Network Team","confidence":"High","reason":"test"}, "INC0000002"))
-    # print(run_tool("escalate_ticket", {"reason": "Nothing found"}, "INC0000002"))
+     #print(run_tool("escalate_ticket", {"reason": "Nothing found"}, "INC0000002"))
      #print(run_tool("assign_ticket", {"group":"Network Team"}, "INC0000002"))
      #print(run_tool("fly_to_moon", {}, None))
      #print(run_tool(("search_kb"),{"question":"vpn issue unable to connect"},None))
-     print (process_ticket("INC0000127","I think someone logged into my account, I got an MFA prompt I didn’t request")) 
-     print (process_ticket("INC0000128","something is not working, please help")) 
+     #print (process_ticket("INC0000127","I think someone logged into my account, I got an MFA prompt I didn’t request")) 
+     #print (process_ticket("INC0000128","something is not working, please help")) 
 
-     print (process_ticket("INC0000129","Outlook keeps crashing when I open it")) 
-
-       
+     #print (process_ticket("INC0000129","Outlook keeps crashing when I open it")) 
+     print(process_ticket("INC0000144", "unable to connect to vpn and wifi"))
 
         
 

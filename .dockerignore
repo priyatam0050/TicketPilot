@@ -1,0 +1,10 @@
+ticketdetails.csv
+__pycache__/
+.DS_Store
+.venv/
+.env
+llm_test.py
+sql_practicse.py
+sql_practicse.py
+.git/
+*.db

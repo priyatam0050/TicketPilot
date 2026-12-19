@@ -94,4 +94,4 @@ for i in tickets:
         store.delete(number)
         time.sleep(10)
 
-print(f"Result \nAssigned Correct : {assign_correct} \nEscalated Correct :{escalation_correct} \nOver Escalated : {over_escalated}\nWrons Assigned :{wrong_assigned}\nSystem Issues : {system_Issue}")
+print(f"Result \nAssigned Correct : {assign_correct} \nEscalated Correct :{escalation_correct} \nOver Escalated : {over_escalated}\nWrong Assigned :{wrong_assigned}\nSystem Issues : {system_Issue}")
