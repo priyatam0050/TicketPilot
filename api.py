@@ -6,6 +6,7 @@ from ticket_service import suggest,create_and_assign
 
 import logging
 
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -25,6 +26,11 @@ class TicketCreate(BaseModel):
 
 app=FastAPI(title="TicketPilot API")
 store=TicketStore()
+
+@app.get("/")
+def root():
+    return {"app": "TicketPilot API", "docs": "/docs", "health": "/health"}
+
 
 @app.post("/ask")
 def ask(req:AskRequest):
