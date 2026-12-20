@@ -4,23 +4,54 @@ An IT support ticket assistant, built from scratch in Python, one version at a t
 
 **Goal (reached in v4.0):** pass in a ticket's details, and AI sets the priority and auto-assigns it to the right team, or hands it to a human when unsure.
 
+**Live API (v5.0):** https://ticketpilot-7yy2.onrender.com (interactive docs at `/docs`; endpoints other than `/` and `/health` need an API key)
+
 ---
 
-## Current version: v4.0
+## Current version: v5.0
 
-**TicketPilot now triages tickets end to end.** When a ticket is created, the AI sets its priority, then an **AI agent picks the right support team** and assigns it, with a confidence level and a one-sentence reason. When the ticket is too vague, or could belong to more than one team, the agent **escalates it to a human** instead of guessing.
+**TicketPilot is now a deployed web API.** The whole flow (AI priority, agent auto-assign, knowledge-base answers) is available over HTTP, packaged in Docker and running in the cloud, with API-key protection, logging and per-step timing.
 
-### What's new in v4.0
+### What's new in v5.0
 
-- **Auto-assign agent**: an LLM with 5 tools (look up teams, search the KB, find similar tickets, assign, escalate) that decides which tools to call and in what order
-- **Escalates when unsure**: vague or multi-team tickets go to a **Service Desk Triage** queue for a human, with the reason why
-- **Guardrails in code**: the agent's choices are validated before anything is saved (real team, valid confidence, existing ticket), a round limit stops it from looping, and a fallback escalates any ticket it couldn't decide on
-- **7 support teams** stored in PostgreSQL, each with a description the agent reads to decide
-- **Measured**: 24 labelled test tickets, including 6 hard ones; **0 wrong assignments** after one round of fixes
-- **Streamlit**: Team and Confidence columns, a team filter, and a **Needs review** count
+- **REST API with FastAPI**: `POST /tickets` creates a ticket, sets the priority and auto-assigns a team in one call; `POST /ask` answers from the knowledge base; `GET /tickets` (with `priority` and `team` filters), `GET /tickets/{number}` and `GET /teams` read data
+- **Input validation with Pydantic**: bad requests are rejected before any code runs (`422` for a malformed body, `400` for an invalid priority, `404` for a missing ticket, `401` without a valid key)
+- **API-key protection**: every endpoint except `/` and `/health` requires an `X-API-Key` header, checked with a timing-safe comparison; if the server has no key configured, it rejects everything (fail closed)
+- **Docker**: one `Dockerfile` with layer caching (dependencies before code), `.dockerignore` keeping secrets and local files out of the image, secrets passed only at runtime
+- **Deployed on Render** from GitHub: every push to `main` rebuilds and redeploys automatically; a `/health` endpoint lets the platform check the app is alive
+- **One shared flow** (`ticket_service.py`) used by both the terminal app and the API, so the logic lives in one place
+- **Logging and timing** instead of prints: timestamped logs from every module, retries logged with their error, and the time spent classifying and assigning each ticket
+
+### Using the API
+
+```bash
+# Create a ticket: AI sets the priority, the agent assigns a team
+curl -X POST https://ticketpilot-7yy2.onrender.com/tickets \
+  -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"title": "Outlook keeps crashing when I open it"}'
+```
+
+```json
+{"number": "INC0000147", "title": "Outlook keeps crashing when I open it",
+ "priority": "P2", "status": "Open", "category": "Software",
+ "assignment_group": "Messaging & Collaboration Team", "confidence": "High",
+ "assign_reason": "The Messaging & Collaboration Team handles all Outlook issues, including crashes."}
+```
+
+| Endpoint | Does | Key |
+|---|---|---|
+| `GET /` , `GET /health` | App info, health check | no |
+| `POST /tickets` | Create → AI priority → agent assigns a team (optional `priority` overrides the AI) | yes |
+| `POST /ask` | Knowledge-base answer with sources | yes |
+| `GET /tickets?priority=P1&team=Network Team` | List tickets, optional filters | yes |
+| `GET /tickets/{number}` | One ticket, or `404` | yes |
+| `GET /teams` | The 7 support teams | yes |
+
+The free hosting tier sleeps after 15 minutes without traffic, so the first request after a pause can take about a minute.
 
 ### All features
 
+- **Web API** (v5.0): everything above over HTTP, protected by an API key, deployed in Docker
 - **Auto-assign** (v4.0): the agent routes each new ticket to one of 7 teams, or escalates it to a human
 - **AI-assisted Create**: the AI suggests category, priority and reason; you accept or override
 - **Ask KB**: answers support questions from 20 KB articles with hybrid search, citing sources like `[KB0001]`, and says "I don't know" when the KB doesn't cover it
@@ -66,6 +97,27 @@ Round 1 → escalate_ticket {'reason': 'Ticket involves both VPN connectivity (N
 The knowledge base and teams belong to a made-up company, PVP Corp. Details like `PVP-SecureConnect`, `vpn2.pvpcom.com` and the Infoblox IPs exist only in these articles, so when an answer contains them, it came from the KB and not from the model's memory.
 
 <!-- Add a screenshot here: ![TicketPilot demo](screenshot.png) -->
+
+---
+
+## How it runs (v5.0)
+
+```
+client ──HTTPS──► Render (Docker container: FastAPI + Uvicorn)
+                   │  X-API-Key check (401 if missing/wrong)
+                   │  Pydantic validation (422/400)
+                   ▼
+            ticket_service.suggest()  ── Gemini: priority + category
+            ticket_service.create_and_assign()
+                   │  store.create()   ── PostgreSQL (Neon, same US-East region)
+                   │  agent.process_ticket() ── Gemini tool-calling loop
+                   ▼
+            full ticket JSON back to the client (201)
+```
+
+**Where the time goes** (measured with per-step timing in the logs): classifying takes about 10–24 seconds and the agent about 8–33 seconds, while all database work takes under a second. **About 85% of the time is waiting for the model.** The logs also showed that `similar_tickets` runs twice (once in the classifier, once in the agent); merging the two steps is the next speed-up.
+
+**A bug that only showed up in real use:** in Docker testing, a ticket was created with no team. The agent had sent a category name ("Network") instead of a team name ("Network Team"). Validation rejected it, but the loop treated "the assign tool was called" as "the ticket was assigned", so it stopped without retrying or escalating. `assign()` now returns `{"success": ..., "message": ...}`, and the loop only finishes on success, so the agent sees the error and retries, and the fallback still covers the rest.
 
 ---
 
@@ -222,10 +274,20 @@ python3 kb_index.py
 # 6. Load the 7 support teams the agent assigns to
 python3 seed_groups.py
 
-# 7. Run the terminal app, or the web page
+# 7. Run the terminal app, the web page, or the API
 python3 main.py
 streamlit run app.py
+uvicorn api:app --reload          # then open http://127.0.0.1:8000/docs
 ```
+
+**Run in Docker** (the same image that runs in the cloud):
+
+```bash
+docker build -t ticketpilot .
+docker run --env-file .env -p 8000:8000 ticketpilot
+```
+
+**Deploy on Render:** New Web Service → connect the repo → Docker → add `GEMINI_API_KEY`, `GEMINI_MODEL`, `EMBED_MODEL`, `DATABASE_URL` and `API_KEY` as environment variables → health check path `/health`. Put the service in the same region as the database.
 
 **Tickets:** the `ticket` and `assignment_group` tables (and the v4.0 columns `assignment_group`, `confidence`, `assign_reason`) are created automatically on first run. `migrate.py` is the one-time script I used to copy existing tickets from the old SQLite database.
 
@@ -237,6 +299,7 @@ streamlit run app.py
 | `GEMINI_MODEL` | The model that classifies tickets and writes answers | none, required |
 | `EMBED_MODEL` | The model that turns text into embeddings | none, required (`gemini-embedding-001`) |
 | `DATABASE_URL` | PostgreSQL connection string (contains a password: keep it secret) | none, required |
+| `API_KEY` | Key callers must send in the `X-API-Key` header (generate with `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`) | none, required for the API |
 | `API_URL` | Where tickets are imported from | `https://jsonplaceholder.typicode.com/posts` |
 | `IMPORT_LIMIT` | How many items to import | `20` |
 
@@ -249,6 +312,10 @@ streamlit run app.py
 ```
 TicketPilot/
 ├── main.py            # Terminal menu: takes user input and calls everything else
+├── api.py             # Web API (FastAPI): endpoints, Pydantic request models, X-API-Key check
+├── ticket_service.py  # Shared flow used by main.py and api.py: suggest() and create_and_assign()
+├── Dockerfile         # Container recipe: Python 3.14 slim, dependencies first, uvicorn on $PORT
+├── .dockerignore      # Keeps .env, .venv, .git and local databases out of the image
 ├── app.py             # Web page (Streamlit): Ask KB and Tickets tabs, team filter, Needs review count
 ├── agent.py           # Auto-assign agent: instructions, 5 tool definitions, run_tool, process_ticket (the loop)
 ├── agent_eval.py      # 24 labelled test tickets: scores correct team, escalations, wrong assignments
@@ -289,12 +356,14 @@ The AI never touches the database directly. It only asks for tools; the code val
 
 - **Answers vary between runs.** The same ticket can be assigned in one run and escalated in the next (seen in the eval), and Ask KB scores 19–21/21 on the same test.
 - **Confidence is almost always "High"**, so it doesn't yet separate sure decisions from shaky ones. Better calibration (or a confidence threshold) is future work.
-- **Each ticket takes 2–5 AI calls**, which adds a few seconds and counts against the free-tier rate limit; the eval pauses 10 seconds between tickets.
+- **Creating a ticket takes 20–60 seconds** (4–6 AI calls), and the request waits for all of it. Returning the ticket number at once and assigning in the background, or merging the classifier into the agent, would cut this.
+- **One API key for everyone.** Fine for a demo; real users would need per-user keys or OAuth, and rate limiting.
 - **No follow-up conversation.** The agent can't ask the user for details; it escalates instead. Ask KB's clarifying questions can't be answered either.
 - **Small test sets** (24 tickets, 24 questions), partly written by me, and some expected answers are judgement calls.
 - **Tickets created before v4.0 have no team**; only new tickets are auto-assigned. Imported tickets aren't auto-assigned yet.
 - **Rate limits.** The free Gemini tier allows 100 embedding requests per minute, and `kb_index.py` embeds all chunks in one go. Fine for 80 chunks; a bigger KB needs batching with pauses.
-- **Long-lived connections.** Each part keeps one connection open, and a cloud database may close it after long inactivity. A connection pool or automatic reconnect fits v5.0.
+- **Long-lived database connections.** Each module opens one connection at startup and keeps it; a cloud database can close it after a long idle period, giving a `500` on the next request. A connection pool with automatic reconnect is the fix.
+- **Free hosting sleeps** after 15 idle minutes, so the first request can take about a minute.
 - **No vector index.** pgvector's indexes support up to 2000 dimensions; these embeddings have 3072. With 80 chunks, checking every row takes milliseconds, but a large KB would need smaller embeddings and an index.
 - **Similar-ticket lookup still uses `ILIKE`** (keyword matching), so spelling differences can hide duplicates.
 - Priority and team are decided from the title alone. Importing twice creates duplicate tickets.
@@ -311,12 +380,22 @@ The AI never touches the database directly. It only asks for tools; the code val
 | **v2.0** ✅ | **Answers support questions from a knowledge base**, with citations (RAG) |
 | **v3.0** ✅ | **PostgreSQL + pgvector**, hybrid search, measured answer quality |
 | **v4.0** ✅ | **AI agent auto-assigns tickets** to the right team, and escalates to a human when unsure |
-| v5.0 | Web API, deployed on the cloud |
+| **v5.0** ✅ | **Web API** with API-key protection, **Docker**, deployed on the cloud |
 | v6.0 | Works with AI assistants through MCP |
 
 ---
 
 ## What I learned
+
+### v5.0
+- **FastAPI**: endpoints with decorators, path vs query parameters, request bodies with Pydantic, and status codes that mean something (`201`, `400`, `401`, `404`, `422`); Uvicorn as the server, `/docs` for free
+- **DRY**: one shared service for the terminal app and the API; keyword arguments after swapping the same two values three times
+- **Logging over print**: modules only create loggers, the entry point configures them; caught errors must be logged or they are invisible
+- **Measure before optimising**: timing showed the database was never the problem
+- **Docker**: images vs containers, layer caching, `RUN` vs `CMD`, `--host 0.0.0.0`, secrets at runtime, and a missing `fastapi` in `requirements.txt` caught before the cloud did
+- **"Tool called" is not "tool succeeded"**: a silent bug that left a ticket with no team
+- **Deploying**: health checks, the platform's `$PORT` (shell-form `CMD`), putting the app in the database's region, continuous deployment from GitHub, and a plan B when a cloud sign-up fails
+- **API security basics**: API keys in headers (never URLs), header names without underscores, `Depends` guards, fail closed, timing-safe comparison
 
 ### v4.0
 - **What makes an agent**: an LLM, tools and a loop. The AI chooses the next tool each round; my code runs it and sends the result back until it decides
