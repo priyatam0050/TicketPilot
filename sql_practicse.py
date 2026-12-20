@@ -1,8 +1,3 @@
-import sqlite3
-connection=sqlite3.connect("ticketpilot.db")
-cursor=connection.cursor()
+import secrets
 
-cursor.execute("UPDATE ticket SET category = 'Unclassified' WHERE category IS NULL;")
-print(cursor.rowcount)
-connection.commit()
-connection.close()
+print(secrets.token_urlsafe(32))

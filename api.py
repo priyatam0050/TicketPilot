@@ -1,11 +1,19 @@
-from fastapi import FastAPI,HTTPException
+from fastapi import FastAPI,HTTPException,Depends,Security
+from fastapi.security import APIKeyHeader
 from models import TicketStore
 from pydantic import BaseModel,Field
 from rag import answer_question
+import secrets
 from ticket_service import suggest,create_and_assign
+
+import os
+from dotenv import load_dotenv
 
 import logging
 
+load_dotenv()
+
+api_key_header=APIKeyHeader(name='X-API-KEY',auto_error=False)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -27,16 +35,27 @@ class TicketCreate(BaseModel):
 app=FastAPI(title="TicketPilot API")
 store=TicketStore()
 
+def verify_key(key: str | None = Security(api_key_header)):
+    expected=os.getenv("API_KEY")
+    if expected is None:
+        raise HTTPException(status_code=500,detail="Server API Key not configured")
+    if key is None or not secrets.compare_digest(key,expected):
+        raise HTTPException(status_code=401,detail="Invalid or Missing API KEY")
+
+
+
+
+
 @app.get("/")
 def root():
     return {"app": "TicketPilot API", "docs": "/docs", "health": "/health"}
 
 
-@app.post("/ask")
+@app.post("/ask",dependencies=[Depends(verify_key)])
 def ask(req:AskRequest):
     return answer_question(req.question)
 
-@app.post("/tickets",status_code=201)
+@app.post("/tickets",status_code=201,dependencies=[Depends(verify_key)])
 def create_ticket(req:TicketCreate):
     category,priority,reason=suggest(req.title)
     if req.priority is not None:
@@ -53,17 +72,17 @@ def create_ticket(req:TicketCreate):
 @app.get("/health")
 def health():
     return {"status":"ok"}
-@app.get("/teams")
+@app.get("/teams",dependencies=[Depends(verify_key)])
 def teams():
     return store.list_groups()
-@app.get("/tickets/{number}")
+@app.get("/tickets/{number}",dependencies=[Depends(verify_key)])
 def tickets(number : str):
     result=store.get_ticket(number)
     if not result:
         raise HTTPException(status_code=404,detail="Ticket Not Found")
     return result
 
-@app.get("/tickets")
+@app.get("/tickets",dependencies=[Depends(verify_key)])
 def list_tickets(priority :str|None=None , team : str|None =None):
     result=store.list_tickets()
     filtered_list=[]
