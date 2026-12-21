@@ -2,6 +2,7 @@
 import psycopg
 import os
 from dotenv import load_dotenv
+import difflib
 
 load_dotenv()
 
@@ -110,7 +111,11 @@ class TicketStore:
         conf=["High","Low","Medium"]
         result=number+" is assigned to "+group
         if group not in grp_names:
-            result=group+" is not in the defined teams \n"+",".join(grp_names)
+            match=difflib.get_close_matches(group,grp_names,n=1,cutoff=0.5)
+            if match:
+                result=group+" is not a team name. Did you mean " + match[0] +" ? Valid Teams :\n"+",".join(grp_names)
+            else:
+                result=group+" is not in the defined teams \n"+",".join(grp_names)
             return {"success":False,"message":result}
         if confidence not in conf:
             result=confidence+" is not the defined List\n"+",".join(conf)
@@ -299,3 +304,5 @@ if __name__=="__main__":
     #print(k.get_ticket('INC0000128'))
     
     #print(k.escalate("INC0000002","could be Network or Security"))
+    print(k.run_tool("assign_ticket", {"group": "Network", "confidence": "High", "reason": "test"}, "INC0000128"))
+    print(k.run_tool("assign_ticket", {"group": "Pizza", "confidence": "High", "reason": "test"}, "INC0000128"))

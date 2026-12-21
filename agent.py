@@ -169,7 +169,10 @@ if __name__=="__main__":
      #print (process_ticket("INC0000128","something is not working, please help")) 
 
      #print (process_ticket("INC0000129","Outlook keeps crashing when I open it")) 
-     print(process_ticket("INC0000144", "unable to connect to vpn and wifi"))
+     #print(process_ticket("INC0000144", "unable to connect to vpn and wifi"))
+
+     print(run_tool("assign_ticket", {"group": "Network", "confidence": "High", "reason": "test"}, "INC0000128"))
+     print(run_tool("assign_ticket", {"group": "Pizza", "confidence": "High", "reason": "test"}, "INC0000128"))
 
         
 
