@@ -8,6 +8,14 @@ logger = logging.getLogger(__name__)
 
 
 
+def assign_in_background(store,number,title):
+    start=time.perf_counter()
+    try:
+        process_ticket(number,title)
+    except Exception as e:
+        logger.error(f"{number}: background assignment failed: {e}")
+        store.escalate(number,"Background assignment failed: " + str(e))
+    logger.info(f"{number}: background agent took {time.perf_counter() - start:.1f}s")
 
 def suggest(title):
     start=time.perf_counter()

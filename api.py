@@ -1,10 +1,10 @@
-from fastapi import FastAPI,HTTPException,Depends,Security
+from fastapi import FastAPI,HTTPException,Depends,Security,BackgroundTasks
 from fastapi.security import APIKeyHeader
 from models import TicketStore
 from pydantic import BaseModel,Field
 from rag import answer_question
 import secrets
-from ticket_service import suggest,create_and_assign
+from ticket_service import suggest,create_and_assign,assign_in_background
 from models import pool
 from contextlib import asynccontextmanager
 import os
@@ -67,15 +67,17 @@ def root():
 def ask(req:AskRequest):
     return answer_question(req.question)
 
-@app.post("/tickets",status_code=201,dependencies=[Depends(verify_key)])
-def create_ticket(req:TicketCreate):
+@app.post("/tickets",status_code=202,dependencies=[Depends(verify_key)])
+def create_ticket(req:TicketCreate,background_tasks:BackgroundTasks):
     category,priority,reason=suggest(req.title)
     if req.priority is not None:
         priority=req.priority
     try:
-        return create_and_assign(store,req.title,category,priority,reason)
+        number = store.create(req.title, priority, category, reason)
     except ValueError as e:
         raise HTTPException(status_code=400,detail=str(e)) 
+    background_tasks.add_task(assign_in_background, store, number, req.title)
+    return {"number": number, "status": "assigning", "check": f"/tickets/{number}"}
 
     
         
@@ -90,8 +92,13 @@ def teams():
 @app.get("/tickets/{number}",dependencies=[Depends(verify_key)])
 def tickets(number : str):
     result=store.get_ticket(number)
+    
     if not result:
         raise HTTPException(status_code=404,detail="Ticket Not Found")
+    if result["assignment_group"] is None:
+        result["assignment_status"]="in progress"
+    else:
+        result["assignment_status"]="Done"
     return result
 
 @app.get("/tickets",dependencies=[Depends(verify_key)])
@@ -104,6 +111,8 @@ def list_tickets(priority :str|None=None , team : str|None =None):
        for i in result:
            if i["Priority"]==priority.upper():
                filtered_list.append(i)
+           
+               
        result=filtered_list
     if team !=None :
        for i in result:
