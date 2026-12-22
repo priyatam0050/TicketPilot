@@ -1,11 +1,11 @@
 
-import psycopg
 import os
 from dotenv import load_dotenv
 import difflib
-
+from psycopg_pool import ConnectionPool
 load_dotenv()
-
+db_url=os.getenv("DATABASE_URL")
+pool=ConnectionPool(db_url,open=True,min_size=1, max_size=5,check=ConnectionPool.check_connection,kwargs={"autocommit":True})
 class Ticket:
     Allowed_priority=["P1","P2","P3","P4"]
 
@@ -46,23 +46,22 @@ class TicketStore:
 
     def __init__(self):
        
-        connection=psycopg.connect(os.getenv("DATABASE_URL"),autocommit=True)
-        cursor=connection.cursor()
-        cursor.execute("""CREATE TABLE IF NOT EXISTS ticket(number TEXT PRIMARY KEY,title TEXT,priority TEXT,status TEXT,category Text,reason Text)""")
-        cursor.execute("CREATE TABLE IF NOT EXISTS assignment_group (name TEXT PRIMARY KEY, description TEXT, examples TEXT)")
-        cursor.execute("ALTER TABLE ticket ADD COLUMN IF NOT EXISTS assign_reason text")
-        cursor.execute("ALTER TABLE ticket ADD COLUMN IF NOT EXISTS confidence text")
-        cursor.execute("ALTER TABLE ticket ADD COLUMN IF NOT EXISTS assignment_group text")
-
-        connection.commit()
-
-        self.connection=connection
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("""CREATE TABLE IF NOT EXISTS ticket(number TEXT PRIMARY KEY,title TEXT,priority TEXT,status TEXT,category Text,reason Text)""")
+            cursor.execute("CREATE TABLE IF NOT EXISTS assignment_group (name TEXT PRIMARY KEY, description TEXT, examples TEXT)")
+            cursor.execute("ALTER TABLE ticket ADD COLUMN IF NOT EXISTS assign_reason text")
+            cursor.execute("ALTER TABLE ticket ADD COLUMN IF NOT EXISTS confidence text")
+            cursor.execute("ALTER TABLE ticket ADD COLUMN IF NOT EXISTS assignment_group text")
+        
 
     def list_groups(self):
-        cursor=self.connection.cursor()
+        
         final_grp=[]
-        cursor.execute("select name,description,examples from assignment_group  ORDER BY name")
-        rows= cursor.fetchall()
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("select name,description,examples from assignment_group  ORDER BY name")
+            rows= cursor.fetchall()
         if len(rows)==0:
             return []
         for i in rows:
@@ -74,9 +73,10 @@ class TicketStore:
         return final_grp
     
     def get_ticket(self,number):
-        cursor=self.connection.cursor()
-        cursor.execute("select number,title,priority,status,category,assignment_group,confidence,assign_reason from ticket where number=%s",(number,))
-        db_result=cursor.fetchall()
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("select number,title,priority,status,category,assignment_group,confidence,assign_reason from ticket where number=%s",(number,))
+            db_result=cursor.fetchall()
         result={}
         if len(db_result)==0:
             return None
@@ -94,10 +94,10 @@ class TicketStore:
     
     def assign(self,number,group,confidence,reason):
 
-        cursor=self.connection.cursor()
-        cursor.execute("select number from ticket where number=%s",(number,))
-        ticket=cursor.fetchall()
-        result=number +" is assigned to "+group
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("select number from ticket where number=%s",(number,))
+            ticket=cursor.fetchall()
         if len(ticket)==0:
             result=number+" not found"
             return {"success":False,"message":result}
@@ -121,8 +121,10 @@ class TicketStore:
             result=confidence+" is not the defined List\n"+",".join(conf)
             return {"success":False,"message":result}
         
-        cursor.execute("UPDATE ticket SET assignment_group=%s,confidence=%s,assign_reason=%s WHERE number=%s",(group,confidence,reason,number))
-        self.connection.commit()
+
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("UPDATE ticket SET assignment_group=%s,confidence=%s,assign_reason=%s WHERE number=%s",(group,confidence,reason,number))
         return {"success":True,"message":result}
     
     def escalate(self,number,reason):
@@ -138,9 +140,10 @@ class TicketStore:
 
          
     def showall(self):
-        cursor=self.connection.cursor()
-        cursor.execute("SELECT number, title, priority, status, category, reason, assignment_group, confidence, assign_reason from ticket order by number")
-        ticket=cursor.fetchall()
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("SELECT number, title, priority, status, category, reason, assignment_group, confidence, assign_reason from ticket order by number")
+            ticket=cursor.fetchall()
         if len(ticket)==0:
             print("No Tickets found")
             return
@@ -149,9 +152,10 @@ class TicketStore:
             print(ticket_instance)
 
     def list_tickets(self):
-        cursor=self.connection.cursor()
-        cursor.execute("SELECT number, title, priority, status, category, reason, assignment_group, confidence, assign_reason from ticket order by number")
-        ticket=cursor.fetchall()
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("SELECT number, title, priority, status, category, reason, assignment_group, confidence, assign_reason from ticket order by number")
+            ticket=cursor.fetchall()
         if len(ticket)==0:
             return []
         ticket_list=[]
@@ -173,9 +177,10 @@ class TicketStore:
 
     def filter_by_priority(self,p):
   
-        cursor=self.connection.cursor()
-        cursor.execute("select * from ticket where priority=%s order by number",(p.upper(),))
-        tickets=cursor.fetchall()
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("select * from ticket where priority=%s order by number",(p.upper(),))
+            tickets=cursor.fetchall()
         if len(tickets)==0:
             print("No Tickets found for Priority "+p)
             return 
@@ -186,9 +191,10 @@ class TicketStore:
             
     def close(self,number):
 
-        cursor=self.connection.cursor()
-        cursor.execute("select status from ticket where number=%s",(number,))
-        ticket=cursor.fetchall()
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("select status from ticket where number=%s",(number,))
+            ticket=cursor.fetchall()
         if len(ticket)==0:
             print(f"{number} NOT FOUND ")
             return 
@@ -198,21 +204,25 @@ class TicketStore:
         if ticket_status=="Closed":
             print(str(number)+" is already Closed")
             return 
-        cursor.execute("UPDATE ticket SET status='Closed' where number=%s",(number,))
-        self.connection.commit()
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("UPDATE ticket SET status='Closed' where number=%s",(number,))
         print(str(number) +" is Closed")
 
        
     
     def getinc(self):
-        cursor=self.connection.cursor()
-        cursor.execute("select count(*) from ticket")
-        count=cursor.fetchall()[0][0]
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("select count(*) from ticket")
+            count=cursor.fetchall()[0][0]
        
         if count==0:
             return self.Inc_def
-        cursor.execute("select max(number) from ticket")
-        ticket=cursor.fetchall()
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("select max(number) from ticket")
+            ticket=cursor.fetchall()
         
         inc1=ticket[0][0]
         
@@ -224,58 +234,59 @@ class TicketStore:
         str1+=inc1
         return str1
     def quit(self):
-        self.connection.close()
+        pool.close()
         return
         
     def delete(self,number):
 
-        cursor=self.connection.cursor()
-        cursor.execute("delete from ticket where number=%s",(number,))
-        self.connection.commit()
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("delete from ticket where number=%s",(number,))
+        
 
     def create(self,title,priority,category="",reason=""):
         number=self.getinc()
         t=Ticket(number,title,priority,category=category,reason=reason)
-        cursor=self.connection.cursor()
-        cursor.execute("INSERT INTO ticket(number,title,priority,status,category,reason) VALUES(%s,%s,%s,%s,%s,%s)",(t.number,t.title,t.priority,t.status,t.category,t.reason))
-        self.connection.commit()
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("INSERT INTO ticket(number,title,priority,status,category,reason) VALUES(%s,%s,%s,%s,%s,%s)",(t.number,t.title,t.priority,t.status,t.category,t.reason))
+        
 
         return number
     def report(self):
-        cursor=self.connection.cursor()
-        cursor.execute("select count(*) from ticket")
-       
-        count=cursor.fetchall()[0][0]
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("select count(*) from ticket")
+            count=cursor.fetchall()[0][0]
         if count==0:
             print("No Tickets to report")
             return
-
-        cursor.execute("select priority,COUNT(*) from ticket GROUP BY priority ORDER BY priority")
-        print("--- Tickets by priority ---")
-        ticket=cursor.fetchall()
-        for i in ticket:
-            print(f"{i[0]} : {i[1]}")
-
-        
-        cursor.execute("select status,COUNT(*) from ticket GROUP BY status ORDER BY status")
-        print("--- Tickets by Status ---")
-        ticket=cursor.fetchall()
-        for i in ticket:
-            print(f"{i[0]} : {i[1]}")
-        
-
-        cursor.execute("select category,COUNT(*) from ticket GROUP BY category ORDER BY category")
-        print("--- Tickets by Category ---")
-        ticket=cursor.fetchall()
-        for i in ticket:
-            print(f"{i[0]} : {i[1]}")
-        print("Total Tickets : "+str(count))
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("select priority,COUNT(*) from ticket GROUP BY priority ORDER BY priority")
+            print("--- Tickets by priority ---")
+            ticket=cursor.fetchall()
+            for i in ticket:
+                print(f"{i[0]} : {i[1]}")
+            cursor.execute("select status,COUNT(*) from ticket GROUP BY status ORDER BY status")
+            print("--- Tickets by Status ---")
+            ticket=cursor.fetchall()
+            for i in ticket:
+                print(f"{i[0]} : {i[1]}")
+            cursor.execute("select category,COUNT(*) from ticket GROUP BY category ORDER BY category")
+            print("--- Tickets by Category ---")
+            ticket=cursor.fetchall()
+            for i in ticket:
+                print(f"{i[0]} : {i[1]}")
+            print("Total Tickets : "+str(count))
 
     def search(self,keyword):
-        cursor=self.connection.cursor()
-        keyword="%"+keyword+"%"
-        cursor.execute("select * from ticket where title ILIKE %s order by number",(keyword,))
-        ticket=cursor.fetchall()
+
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            keyword="%"+keyword+"%"
+            cursor.execute("select * from ticket where title ILIKE %s order by number",(keyword,))
+            ticket=cursor.fetchall()
         if len(ticket)==0:
             print("No tickets Found with the given keyword")
             return
@@ -283,10 +294,11 @@ class TicketStore:
             ticket_instance=Ticket(i[0],i[1],i[2],i[3],i[4],i[5])
             print(ticket_instance)
     def similar_tickets(self,keyword):
-        cursor=self.connection.cursor()
-        keyword="%"+keyword+"%"
-        cursor.execute("SELECT * FROM TICKET WHERE TITLE ILIKE %s AND STATUS = 'Open' ORDER BY NUMBER LIMIT 5",(keyword,))  
-        tickets=cursor.fetchall()
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            keyword="%"+keyword+"%"
+            cursor.execute("SELECT * FROM TICKET WHERE TITLE ILIKE %s AND STATUS = 'Open' ORDER BY NUMBER LIMIT 5",(keyword,))  
+            tickets=cursor.fetchall()
         tic=[]
         for i in tickets:
             tic1={}
@@ -304,5 +316,9 @@ if __name__=="__main__":
     #print(k.get_ticket('INC0000128'))
     
     #print(k.escalate("INC0000002","could be Network or Security"))
-    print(k.run_tool("assign_ticket", {"group": "Network", "confidence": "High", "reason": "test"}, "INC0000128"))
-    print(k.run_tool("assign_ticket", {"group": "Pizza", "confidence": "High", "reason": "test"}, "INC0000128"))
+    #print(k.get_ticket("INC0000128"))
+    #print(k.getinc())
+    #print(k.assign("INC0000128", "Network", "High", "test"))
+    #pool.close()
+    pass
+   

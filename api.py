@@ -5,7 +5,8 @@ from pydantic import BaseModel,Field
 from rag import answer_question
 import secrets
 from ticket_service import suggest,create_and_assign
-
+from models import pool
+from contextlib import asynccontextmanager
 import os
 from dotenv import load_dotenv
 
@@ -21,6 +22,18 @@ logging.basicConfig(
 )
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
+@asynccontextmanager
+async def lifespan(app):
+    
+    yield  # server runs here
+    pool.close()
+
+app=FastAPI(title="TicketPilot API",lifespan=lifespan)
+
+
+
+
+
 class AskRequest(BaseModel):
     question:str
 
@@ -32,7 +45,6 @@ class TicketCreate(BaseModel):
 
 
 
-app=FastAPI(title="TicketPilot API")
 store=TicketStore()
 
 def verify_key(key: str | None = Security(api_key_header)):
