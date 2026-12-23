@@ -4,15 +4,34 @@ An IT support ticket assistant, built from scratch in Python, one version at a t
 
 **Goal (reached in v4.0):** pass in a ticket's details, and AI sets the priority and auto-assigns it to the right team, or hands it to a human when unsure.
 
-**Live API (v5.1):** https://ticketpilot-7yy2.onrender.com (interactive docs at `/docs`; endpoints other than `/` and `/health` need an API key)
+**Live API (v5.2):** https://ticketpilot-7yy2.onrender.com (interactive docs at `/docs`; endpoints other than `/` and `/health` need an API key)
 
 ---
 
-## Current version: v5.1
+## Current version: v5.2
 
-**Built from feedback on the v5.0 release.** Three suggestions from comments on my LinkedIn post, now shipped: the API answers in seconds instead of a minute, survives database idle timeouts, and the agent corrects its own team-name mistakes.
+**No ticket is left without a team, even after a restart.** v5.1 moved the agent into a background task, which left one gap: if the server restarted mid-task, that ticket stayed unassigned. v5.2 closes it with a startup sweeper (suggested in a comment on the v5.1 post).
 
-### What's new in v5.1
+### What's new in v5.2
+
+- **Startup sweeper**: when the API starts, it looks for tickets that still have no team more than 2 minutes after they were created, and runs the agent on them again. The tickets are already saved in Postgres, so a restart no longer loses work, with no extra infrastructure (no Redis or job queue)
+- **Runs beside the server, not before it**: the sweep starts in a separate thread from FastAPI's `lifespan` hook, so the API is ready at once and the platform's health check passes while the sweep works
+- **`created_at` on every ticket**: added without a default first (so the ~120 older tickets stay `NULL` and are never swept), then given `DEFAULT now()` for new tickets
+- **Safe by design**: the 2-minute window keeps a new server from grabbing a ticket the old one is still assigning during a deploy; `LIMIT 10` and one ticket at a time keep it within the model's rate limit; each re-run reuses the same wrapper that logs errors and escalates
+
+```
+startup ─► sweep thread ─► stuck_tickets():  assignment_group IS NULL
+                                              AND created_at IS NOT NULL
+                                              AND created_at < now() - 2 min
+                                              ORDER BY created_at LIMIT 10
+                         ─► assign_in_background() for each, one at a time
+```
+
+Tested by creating tickets without assigning them, waiting, and restarting: `sweeper: found 4 stuck tickets`, then each was processed (vague test titles, so correctly escalated to Service Desk Triage), while the older tickets without a team were left alone.
+
+### v5.1: built from feedback on v5.0
+
+Three suggestions from comments on my LinkedIn post: the API answers in seconds instead of a minute, survives database idle timeouts, and the agent corrects its own team-name mistakes.
 
 - **Background assignment**: `POST /tickets` now returns `202 Accepted` with the ticket number as soon as the ticket is created (~12 s instead of ~50 s). The agent assigns the team **after** the reply, as a FastAPI background task; `GET /tickets/{number}` shows `"assignment_status": "in progress"` until a team is set, then `"done"`
 - **Background work fails loudly and safely**: the task is wrapped so any error is logged with the ticket number and the ticket is escalated to Service Desk Triage, never left without a team
@@ -334,7 +353,7 @@ docker run --env-file .env -p 8000:8000 ticketpilot
 TicketPilot/
 ├── main.py            # Terminal menu: takes user input and calls everything else
 ├── api.py             # Web API (FastAPI): endpoints, Pydantic request models, X-API-Key check
-├── ticket_service.py  # Shared flow: suggest(), create_and_assign() (terminal) and assign_in_background() (API)
+├── ticket_service.py  # Shared flow: suggest(), create_and_assign() (terminal), assign_in_background() and sweep_stuck() (API)
 ├── Dockerfile         # Container recipe: Python 3.14 slim, dependencies first, uvicorn on $PORT
 ├── .dockerignore      # Keeps .env, .venv, .git and local databases out of the image
 ├── app.py             # Web page (Streamlit): Ask KB and Tickets tabs, team filter, Needs review count
@@ -377,7 +396,7 @@ The AI never touches the database directly. It only asks for tools; the code val
 
 - **Answers vary between runs.** The same ticket can be assigned in one run and escalated in the next (seen in the eval), and Ask KB scores 19–21/21 on the same test.
 - **Confidence is almost always "High"**, so it doesn't yet separate sure decisions from shaky ones. Better calibration (or a confidence threshold) is future work.
-- **Background tasks live in memory.** If the server restarts while the agent is working (a deploy or a crash), that task is lost and the ticket stays without a team. A durable job queue (e.g. Celery or RQ with Redis), or a sweeper that re-runs tickets unassigned for more than a few minutes, would close this gap.
+- **Recovery waits for the next restart.** Since v5.2 a ticket interrupted by a restart is re-assigned when the server starts again, but the sweep only runs at startup, at most 10 tickets at a time. A periodic sweep, or a durable job queue (e.g. Celery or RQ with Redis), would recover tickets without a restart.
 - **Creating a ticket still waits for the classifier** (~10–20 s) before replying. Merging the classifier into the agent would remove one model call.
 - **One API key for everyone.** Fine for a demo; real users would need per-user keys or OAuth, and rate limiting.
 - **No follow-up conversation.** The agent can't ask the user for details; it escalates instead. Ask KB's clarifying questions can't be answered either.
@@ -404,11 +423,20 @@ The AI never touches the database directly. It only asks for tools; the code val
 | **v4.0** ✅ | **AI agent auto-assigns tickets** to the right team, and escalates to a human when unsure |
 | **v5.0** ✅ | **Web API** with API-key protection, **Docker**, deployed on the cloud |
 | **v5.1** ✅ | **Background assignment** (`202`), **connection pool**, "Did you mean…?" self-correction, fail-fast validation |
+| **v5.2** ✅ | **Startup sweeper**: tickets left without a team after a restart are re-assigned |
 | v6.0 | Works with AI assistants through MCP |
 
 ---
 
 ## What I learned
+
+### v5.2
+- **Recovering from restarts without new infrastructure**: the database already holds the state, so "find what didn't finish and redo it" was enough (an idea from a reader's comment)
+- **Adding a column to a live table**: `ADD COLUMN` without a default leaves old rows `NULL`, and `SET DEFAULT now()` afterwards applies only to new rows; doing both in one statement would have stamped every old ticket as new
+- **`timestamptz`**: times are stored in UTC and shown in local time, so the server in the US and I in India mean the same moment
+- **Threads for startup work**: code before `yield` in `lifespan` blocks startup, so long work goes in a `threading.Thread` (`target` without `()`, `args` as a tuple with a trailing comma, `daemon=True`); `BackgroundTasks` belong to a request, and at startup there is none
+- **Guardrails on a recovery job**: a time window so two servers don't process the same ticket, a `LIMIT` and sequential processing to respect rate limits
+- **Debugging**: when behaviour doesn't match the code, check for unsaved files (`--reload` runs what's on disk); read `module:variable` carefully (`api:app`, not `app:app`)
 
 ### v5.1
 - **Connection pools**: why a single long-lived connection dies when a serverless database suspends; `check_connection` before lending; borrow-use-return with `with pool.connection()`; a cursor is only valid while its connection is borrowed; don't call another database method while holding a connection; close the pool on shutdown (otherwise Python complains at exit)
