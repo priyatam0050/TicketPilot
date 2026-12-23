@@ -50,9 +50,12 @@ class TicketStore:
             cursor=conn.cursor()
             cursor.execute("""CREATE TABLE IF NOT EXISTS ticket(number TEXT PRIMARY KEY,title TEXT,priority TEXT,status TEXT,category Text,reason Text)""")
             cursor.execute("CREATE TABLE IF NOT EXISTS assignment_group (name TEXT PRIMARY KEY, description TEXT, examples TEXT)")
+            cursor.execute("ALTER TABLE ticket ADD COLUMN IF NOT EXISTS created_at timestamptz")
             cursor.execute("ALTER TABLE ticket ADD COLUMN IF NOT EXISTS assign_reason text")
             cursor.execute("ALTER TABLE ticket ADD COLUMN IF NOT EXISTS confidence text")
             cursor.execute("ALTER TABLE ticket ADD COLUMN IF NOT EXISTS assignment_group text")
+            cursor.execute("ALTER TABLE ticket ALTER COLUMN created_at SET DEFAULT now()")
+
         
 
     def list_groups(self):
@@ -280,6 +283,20 @@ class TicketStore:
                 print(f"{i[0]} : {i[1]}")
             print("Total Tickets : "+str(count))
 
+    def stuck_tickets(self):
+        with pool.connection() as conn:
+            cursor=conn.cursor()
+            cursor.execute("select number,title from ticket where assignment_group IS NULL AND created_at IS NOT NULL AND created_at < now() - interval '2 minutes' ORDER BY created_at LIMIT 10")
+            records=cursor.fetchall()
+        stuck=[]
+        for i in records:
+            temp={}
+            temp["number"]=i[0]
+            temp["title"]=i[1]
+            stuck.append(temp)
+        return stuck
+    
+
     def search(self,keyword):
 
         with pool.connection() as conn:
@@ -320,5 +337,7 @@ if __name__=="__main__":
     #print(k.getinc())
     #print(k.assign("INC0000128", "Network", "High", "test"))
     #pool.close()
-    pass
+    #n = k.create("stuck test", "P4")
+    print(k.stuck_tickets())
+    pool.close()
    

@@ -4,13 +4,14 @@ from models import TicketStore
 from pydantic import BaseModel,Field
 from rag import answer_question
 import secrets
-from ticket_service import suggest,create_and_assign,assign_in_background
+from ticket_service import suggest,create_and_assign,assign_in_background,sweep_stuck
 from models import pool
 from contextlib import asynccontextmanager
 import os
 from dotenv import load_dotenv
-
+import threading
 import logging
+from typing import Literal
 
 load_dotenv()
 
@@ -24,9 +25,9 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 
 @asynccontextmanager
 async def lifespan(app):
-    
-    yield  # server runs here
-    pool.close()
+   threading.Thread(target=sweep_stuck,args=(store,),daemon=True,).start()
+   yield  # server runs here
+   pool.close()
 
 app=FastAPI(title="TicketPilot API",lifespan=lifespan)
 
@@ -40,7 +41,7 @@ class AskRequest(BaseModel):
 
 class TicketCreate(BaseModel):
     title:str=Field(min_length=3)
-    priority:str | None=None
+    priority: Literal["P1","P2","P3","P4"] | None=None
     
 
 
@@ -98,7 +99,7 @@ def tickets(number : str):
     if result["assignment_group"] is None:
         result["assignment_status"]="in progress"
     else:
-        result["assignment_status"]="Done"
+        result["assignment_status"]="done"
     return result
 
 @app.get("/tickets",dependencies=[Depends(verify_key)])

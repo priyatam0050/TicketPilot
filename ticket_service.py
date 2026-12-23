@@ -7,6 +7,16 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def sweep_stuck(store):
+    tickets=store.stuck_tickets()
+    if len(tickets)==0:
+        logger.info("sweeper: no stuck tickets")
+        return
+    else:
+        logger.info(f"sweeper: found {len(tickets)} stuck tickets")
+        for i in tickets:
+            assign_in_background(store,i["number"],i["title"])
+
 
 def assign_in_background(store,number,title):
     start=time.perf_counter()

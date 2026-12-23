@@ -4,15 +4,23 @@ An IT support ticket assistant, built from scratch in Python, one version at a t
 
 **Goal (reached in v4.0):** pass in a ticket's details, and AI sets the priority and auto-assigns it to the right team, or hands it to a human when unsure.
 
-**Live API (v5.0):** https://ticketpilot-7yy2.onrender.com (interactive docs at `/docs`; endpoints other than `/` and `/health` need an API key)
+**Live API (v5.1):** https://ticketpilot-7yy2.onrender.com (interactive docs at `/docs`; endpoints other than `/` and `/health` need an API key)
 
 ---
 
-## Current version: v5.0
+## Current version: v5.1
 
-**TicketPilot is now a deployed web API.** The whole flow (AI priority, agent auto-assign, knowledge-base answers) is available over HTTP, packaged in Docker and running in the cloud, with API-key protection, logging and per-step timing.
+**Built from feedback on the v5.0 release.** Three suggestions from comments on my LinkedIn post, now shipped: the API answers in seconds instead of a minute, survives database idle timeouts, and the agent corrects its own team-name mistakes.
 
-### What's new in v5.0
+### What's new in v5.1
+
+- **Background assignment**: `POST /tickets` now returns `202 Accepted` with the ticket number as soon as the ticket is created (~12 s instead of ~50 s). The agent assigns the team **after** the reply, as a FastAPI background task; `GET /tickets/{number}` shows `"assignment_status": "in progress"` until a team is set, then `"done"`
+- **Background work fails loudly and safely**: the task is wrapped so any error is logged with the ticket number and the ticket is escalated to Service Desk Triage, never left without a team
+- **Connection pool** (`psycopg_pool`): replaces the single long-lived database connection that went stale when the serverless database suspended, which gave `500` errors after idle periods. Connections are checked before use, each query borrows one and returns it, and the pool closes cleanly on shutdown (FastAPI `lifespan`). It also lets the background agent and new requests use the database at the same time
+- **"Did you mean…?" for the agent**: when the agent sends a near-miss team name (`"Network"`), the error it gets back now says `Did you mean "Network Team"?` (`difflib`), so it fixes itself on the next round instead of escalating
+- **Fail fast on bad input**: `priority` is limited to `P1`–`P4` in the request model, so an invalid value gets `422` instantly, before any AI call (it used to spend 18–43 s of AI time and then return `400`)
+
+### v5.0: deployed web API
 
 - **REST API with FastAPI**: `POST /tickets` creates a ticket, sets the priority and auto-assigns a team in one call; `POST /ask` answers from the knowledge base; `GET /tickets` (with `priority` and `team` filters), `GET /tickets/{number}` and `GET /teams` read data
 - **Input validation with Pydantic**: bad requests are rejected before any code runs (`422` for a malformed body, `400` for an invalid priority, `404` for a missing ticket, `401` without a valid key)
@@ -25,33 +33,41 @@ An IT support ticket assistant, built from scratch in Python, one version at a t
 ### Using the API
 
 ```bash
-# Create a ticket: AI sets the priority, the agent assigns a team
+# 1. Create a ticket: AI sets the priority; the reply comes back before the team is assigned
 curl -X POST https://ticketpilot-7yy2.onrender.com/tickets \
   -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" \
-  -d '{"title": "Outlook keeps crashing when I open it"}'
+  -d '{"title": "printer on 3rd floor is jammed"}'
 ```
 
 ```json
-{"number": "INC0000147", "title": "Outlook keeps crashing when I open it",
- "priority": "P2", "status": "Open", "category": "Software",
- "assignment_group": "Messaging & Collaboration Team", "confidence": "High",
- "assign_reason": "The Messaging & Collaboration Team handles all Outlook issues, including crashes."}
+{"number": "INC0000148", "status": "assigning", "check": "/tickets/INC0000148"}
+```
+
+```bash
+# 2. Check back: the agent assigns the team in the background (usually 15-35 s)
+curl https://ticketpilot-7yy2.onrender.com/tickets/INC0000148 -H "X-API-Key: $API_KEY"
+```
+
+```json
+{"number": "INC0000148", "title": "printer on 3rd floor is jammed", "priority": "P3",
+ "status": "Open", "category": "Hardware", "assignment_group": "Workplace Hardware Team",
+ "confidence": "High", "assign_reason": "...physical office printer...", "assignment_status": "done"}
 ```
 
 | Endpoint | Does | Key |
 |---|---|---|
 | `GET /` , `GET /health` | App info, health check | no |
-| `POST /tickets` | Create → AI priority → agent assigns a team (optional `priority` overrides the AI) | yes |
+| `POST /tickets` | Create → AI priority → `202` with the number; the agent assigns a team in the background (optional `priority`, `P1`–`P4`, overrides the AI) | yes |
 | `POST /ask` | Knowledge-base answer with sources | yes |
 | `GET /tickets?priority=P1&team=Network Team` | List tickets, optional filters | yes |
-| `GET /tickets/{number}` | One ticket, or `404` | yes |
+| `GET /tickets/{number}` | One ticket with `assignment_status` (`in progress` / `done`), or `404` | yes |
 | `GET /teams` | The 7 support teams | yes |
 
 The free hosting tier sleeps after 15 minutes without traffic, so the first request after a pause can take about a minute.
 
 ### All features
 
-- **Web API** (v5.0): everything above over HTTP, protected by an API key, deployed in Docker
+- **Web API** (v5.0, v5.1): everything above over HTTP, protected by an API key, deployed in Docker; ticket creation returns at once and assignment runs in the background
 - **Auto-assign** (v4.0): the agent routes each new ticket to one of 7 teams, or escalates it to a human
 - **AI-assisted Create**: the AI suggests category, priority and reason; you accept or override
 - **Ask KB**: answers support questions from 20 KB articles with hybrid search, citing sources like `[KB0001]`, and says "I don't know" when the KB doesn't cover it
@@ -100,19 +116,24 @@ The knowledge base and teams belong to a made-up company, PVP Corp. Details like
 
 ---
 
-## How it runs (v5.0)
+## How it runs (v5.1)
 
 ```
 client ──HTTPS──► Render (Docker container: FastAPI + Uvicorn)
                    │  X-API-Key check (401 if missing/wrong)
-                   │  Pydantic validation (422/400)
+                   │  Pydantic validation (422, before any AI call)
                    ▼
             ticket_service.suggest()  ── Gemini: priority + category
-            ticket_service.create_and_assign()
-                   │  store.create()   ── PostgreSQL (Neon, same US-East region)
-                   │  agent.process_ticket() ── Gemini tool-calling loop
+            store.create()            ── PostgreSQL (Neon, same US-East region), via the connection pool
                    ▼
-            full ticket JSON back to the client (201)
+            202 {"number", "status": "assigning"} back to the client   ← reply sent here (~12 s)
+                   │
+                   ▼ background task (after the reply)
+            ticket_service.assign_in_background()
+                   │  agent.process_ticket() ── Gemini tool-calling loop
+                   │  on any error: log it + escalate to Service Desk Triage
+                   ▼
+            client polls GET /tickets/{number} → "in progress" … "done"
 ```
 
 **Where the time goes** (measured with per-step timing in the logs): classifying takes about 10–24 seconds and the agent about 8–33 seconds, while all database work takes under a second. **About 85% of the time is waiting for the model.** The logs also showed that `similar_tickets` runs twice (once in the classifier, once in the agent); merging the two steps is the next speed-up.
@@ -313,7 +334,7 @@ docker run --env-file .env -p 8000:8000 ticketpilot
 TicketPilot/
 ├── main.py            # Terminal menu: takes user input and calls everything else
 ├── api.py             # Web API (FastAPI): endpoints, Pydantic request models, X-API-Key check
-├── ticket_service.py  # Shared flow used by main.py and api.py: suggest() and create_and_assign()
+├── ticket_service.py  # Shared flow: suggest(), create_and_assign() (terminal) and assign_in_background() (API)
 ├── Dockerfile         # Container recipe: Python 3.14 slim, dependencies first, uvicorn on $PORT
 ├── .dockerignore      # Keeps .env, .venv, .git and local databases out of the image
 ├── app.py             # Web page (Streamlit): Ask KB and Tickets tabs, team filter, Needs review count
@@ -326,7 +347,7 @@ TicketPilot/
 ├── kb_loader.py       # Reads the KB articles from the KB folder
 ├── KB/                # Knowledge base articles (KB0001.md, ...), one file per article
 ├── llm.py             # Ticket classification: system instruction, tool calling, retry, evaluation
-├── models.py          # Ticket (one ticket) and TicketStore (PostgreSQL storage, assign/escalate with validation)
+├── models.py          # Connection pool, Ticket (one ticket) and TicketStore (PostgreSQL storage, assign/escalate with validation)
 ├── importer.py        # Fetches posts from the API, classifies them, maps them to tickets
 ├── schema.py          # Pydantic models: TicketIn (incoming data), TicketClassification (AI reply)
 ├── migrate.py         # One-time copy of tickets from SQLite to PostgreSQL
@@ -356,13 +377,14 @@ The AI never touches the database directly. It only asks for tools; the code val
 
 - **Answers vary between runs.** The same ticket can be assigned in one run and escalated in the next (seen in the eval), and Ask KB scores 19–21/21 on the same test.
 - **Confidence is almost always "High"**, so it doesn't yet separate sure decisions from shaky ones. Better calibration (or a confidence threshold) is future work.
-- **Creating a ticket takes 20–60 seconds** (4–6 AI calls), and the request waits for all of it. Returning the ticket number at once and assigning in the background, or merging the classifier into the agent, would cut this.
+- **Background tasks live in memory.** If the server restarts while the agent is working (a deploy or a crash), that task is lost and the ticket stays without a team. A durable job queue (e.g. Celery or RQ with Redis), or a sweeper that re-runs tickets unassigned for more than a few minutes, would close this gap.
+- **Creating a ticket still waits for the classifier** (~10–20 s) before replying. Merging the classifier into the agent would remove one model call.
 - **One API key for everyone.** Fine for a demo; real users would need per-user keys or OAuth, and rate limiting.
 - **No follow-up conversation.** The agent can't ask the user for details; it escalates instead. Ask KB's clarifying questions can't be answered either.
 - **Small test sets** (24 tickets, 24 questions), partly written by me, and some expected answers are judgement calls.
 - **Tickets created before v4.0 have no team**; only new tickets are auto-assigned. Imported tickets aren't auto-assigned yet.
 - **Rate limits.** The free Gemini tier allows 100 embedding requests per minute, and `kb_index.py` embeds all chunks in one go. Fine for 80 chunks; a bigger KB needs batching with pauses.
-- **Long-lived database connections.** Each module opens one connection at startup and keeps it; a cloud database can close it after a long idle period, giving a `500` on the next request. A connection pool with automatic reconnect is the fix.
+- **The KB still uses its own connection.** Tickets and teams now go through the connection pool (v5.1), but `rag.py` keeps one long-lived connection for the KB tables, so `/ask` can still hit a stale connection after a long idle period. Moving it onto the same pool is the next step.
 - **Free hosting sleeps** after 15 idle minutes, so the first request can take about a minute.
 - **No vector index.** pgvector's indexes support up to 2000 dimensions; these embeddings have 3072. With 80 chunks, checking every row takes milliseconds, but a large KB would need smaller embeddings and an index.
 - **Similar-ticket lookup still uses `ILIKE`** (keyword matching), so spelling differences can hide duplicates.
@@ -381,11 +403,22 @@ The AI never touches the database directly. It only asks for tools; the code val
 | **v3.0** ✅ | **PostgreSQL + pgvector**, hybrid search, measured answer quality |
 | **v4.0** ✅ | **AI agent auto-assigns tickets** to the right team, and escalates to a human when unsure |
 | **v5.0** ✅ | **Web API** with API-key protection, **Docker**, deployed on the cloud |
+| **v5.1** ✅ | **Background assignment** (`202`), **connection pool**, "Did you mean…?" self-correction, fail-fast validation |
 | v6.0 | Works with AI assistants through MCP |
 
 ---
 
 ## What I learned
+
+### v5.1
+- **Connection pools**: why a single long-lived connection dies when a serverless database suspends; `check_connection` before lending; borrow-use-return with `with pool.connection()`; a cursor is only valid while its connection is borrowed; don't call another database method while holding a connection; close the pool on shutdown (otherwise Python complains at exit)
+- **FastAPI `lifespan`**: code before `yield` runs at startup, code after it at shutdown
+- **Background tasks**: `202 Accepted` vs `201 Created`; `add_task(function, args)` takes the function without `()` so it runs later; background work must fail loudly (log) and safely (escalate), because no one is waiting to see the error; and in-memory tasks don't survive a restart
+- **Fail fast**: validate cheap things (a `Literal` type) before expensive ones (an AI call)
+- **Error messages are part of the agent's interface**: a "Did you mean…?" hint turns a dead end into a retry
+- **Python**: a function's name vs calling it (`pool.connection` vs `pool.connection()`); `yield` is a keyword, not a variable; names must be defined before use; the last assignment to a variable wins; guard against `None` before reading inside it
+- **Testing a fix in the right conditions**: the stale-connection bug only appears when the database has slept but the app hasn't, so the test has to wait in that window
+- **Listening to feedback**: all three changes came from comments on the v5.0 post
 
 ### v5.0
 - **FastAPI**: endpoints with decorators, path vs query parameters, request bodies with Pydantic, and status codes that mean something (`201`, `400`, `401`, `404`, `422`); Uvicorn as the server, `/docs` for free
