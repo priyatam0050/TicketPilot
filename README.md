@@ -27,7 +27,16 @@ startup ─► sweep thread ─► stuck_tickets():  assignment_group IS NULL
                          ─► assign_in_background() for each, one at a time
 ```
 
-Tested by creating tickets without assigning them, waiting, and restarting: `sweeper: found 4 stuck tickets`, then each was processed (vague test titles, so correctly escalated to Service Desk Triage), while the older tickets without a team were left alone.
+**Faster knowledge-base search (follow-up):** KB search used to open two new database connections for every question, and re-run the table setup SQL (`CREATE EXTENSION / TABLE / INDEX IF NOT EXISTS`) on each one. It now borrows from the same connection pool, and the pool registers the pgvector type once per connection (`configure=register_vector`). Setup SQL stays in `kb_index.py`, where it belongs.
+
+| `search_kb` (same question, run from India against the US database) | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| New connection per search | 13.7 s | 13.6 s | 12.5 s |
+| **Connection pool** | 6.4 s (warm-up) | **1.4 s** | **1.4 s** |
+
+About 9× faster once warm; most of what remains is the embedding call to the model. It also fixed a leak: a query that failed used to skip `connection.close()`, while `with pool.connection()` always returns the connection.
+
+Tested the sweeper by creating tickets without assigning them, waiting, and restarting: `sweeper: found 4 stuck tickets`, then each was processed (vague test titles, so correctly escalated to Service Desk Triage), while the older tickets without a team were left alone.
 
 ### v5.1: built from feedback on v5.0
 
@@ -366,7 +375,7 @@ TicketPilot/
 ├── kb_loader.py       # Reads the KB articles from the KB folder
 ├── KB/                # Knowledge base articles (KB0001.md, ...), one file per article
 ├── llm.py             # Ticket classification: system instruction, tool calling, retry, evaluation
-├── models.py          # Connection pool, Ticket (one ticket) and TicketStore (PostgreSQL storage, assign/escalate with validation)
+├── models.py          # Shared connection pool (also used by rag.py), Ticket and TicketStore (PostgreSQL storage, assign/escalate with validation)
 ├── importer.py        # Fetches posts from the API, classifies them, maps them to tickets
 ├── schema.py          # Pydantic models: TicketIn (incoming data), TicketClassification (AI reply)
 ├── migrate.py         # One-time copy of tickets from SQLite to PostgreSQL
@@ -403,7 +412,6 @@ The AI never touches the database directly. It only asks for tools; the code val
 - **Small test sets** (24 tickets, 24 questions), partly written by me, and some expected answers are judgement calls.
 - **Tickets created before v4.0 have no team**; only new tickets are auto-assigned. Imported tickets aren't auto-assigned yet.
 - **Rate limits.** The free Gemini tier allows 100 embedding requests per minute, and `kb_index.py` embeds all chunks in one go. Fine for 80 chunks; a bigger KB needs batching with pauses.
-- **The KB still uses its own connection.** Tickets and teams now go through the connection pool (v5.1), but `rag.py` keeps one long-lived connection for the KB tables, so `/ask` can still hit a stale connection after a long idle period. Moving it onto the same pool is the next step.
 - **Free hosting sleeps** after 15 idle minutes, so the first request can take about a minute.
 - **No vector index.** pgvector's indexes support up to 2000 dimensions; these embeddings have 3072. With 80 chunks, checking every row takes milliseconds, but a large KB would need smaller embeddings and an index.
 - **Similar-ticket lookup still uses `ILIKE`** (keyword matching), so spelling differences can hide duplicates.
@@ -436,6 +444,9 @@ The AI never touches the database directly. It only asks for tools; the code val
 - **`timestamptz`**: times are stored in UTC and shown in local time, so the server in the US and I in India mean the same moment
 - **Threads for startup work**: code before `yield` in `lifespan` blocks startup, so long work goes in a `threading.Thread` (`target` without `()`, `args` as a tuple with a trailing comma, `daemon=True`); `BackgroundTasks` belong to a request, and at startup there is none
 - **Guardrails on a recovery job**: a time window so two servers don't process the same ticket, a `LIMIT` and sequential processing to respect rate limits
+- **Setup work belongs at setup time**: `IF NOT EXISTS` statements on every request still cost a round-trip each; a pool's `configure` hook runs once per connection, not per request
+- **Measure before and after**: timing `search_kb` first turned "should be faster" into 13 s → 1.4 s, and showed the first call is a warm-up
+- **Read the code before describing it**: I had assumed KB search kept one stale connection; it actually opened a new one every time, which was a different problem (speed and leaks)
 - **Debugging**: when behaviour doesn't match the code, check for unsaved files (`--reload` runs what's on disk); read `module:variable` carefully (`api:app`, not `app:app`)
 
 ### v5.1
