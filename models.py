@@ -1,11 +1,12 @@
 
 import os
+from pgvector.psycopg import register_vector
 from dotenv import load_dotenv
 import difflib
 from psycopg_pool import ConnectionPool
 load_dotenv()
 db_url=os.getenv("DATABASE_URL")
-pool=ConnectionPool(db_url,open=True,min_size=1, max_size=5,check=ConnectionPool.check_connection,kwargs={"autocommit":True})
+pool=ConnectionPool(db_url,open=True,min_size=1, max_size=5,configure=register_vector,check=ConnectionPool.check_connection,kwargs={"autocommit":True})
 class Ticket:
     Allowed_priority=["P1","P2","P3","P4"]
 

@@ -1,9 +1,10 @@
-from kb_index import embed_text,get_connection
+from kb_index import embed_text
 from dotenv import load_dotenv
 import os
 from google import genai
 import time
 import numpy as np
+from models import pool
 
 load_dotenv()
 model=os.getenv("GEMINI_MODEL")
@@ -57,10 +58,10 @@ def answer_question(question):
 
 def vector_search(question,n=10):
     query_embedding=embed_text([question],"RETRIEVAL_QUERY")
-    connection=get_connection()
-    cursor=connection.cursor()
-    cursor.execute("select id,kb_id,title,text,embedding<=>%s AS distance from kb_chunk ORDER BY DISTANCE LIMIT %s",(np.array(query_embedding[0]),n))
-    rows=(cursor.fetchall())
+    with pool.connection() as conn:
+        cursor=conn.cursor()
+        cursor.execute("select id,kb_id,title,text,embedding<=>%s AS distance from kb_chunk ORDER BY DISTANCE LIMIT %s",(np.array(query_embedding[0]),n))
+        rows=(cursor.fetchall())
     final=[]
     for i in rows:
         res={}
@@ -70,17 +71,15 @@ def vector_search(question,n=10):
         res["text"]=i[3]
         res["distance"]=i[4]
         final.append(res)
-    connection.close()
     return final
 
 def keyword_search(question,n=10):
     words=question.split()
     search_text=" or ".join(words)
-    
-    connection=get_connection()
-    cursor=connection.cursor()
-    cursor.execute("SELECT id, kb_id, title, text, ts_rank(tsv, query) AS rank FROM kb_chunk, websearch_to_tsquery('english', %s) AS query WHERE tsv @@ query ORDER BY rank DESC LIMIT %s",(search_text,n))
-    rows=(cursor.fetchall())
+    with pool.connection() as conn:
+        cursor=conn.cursor()
+        cursor.execute("SELECT id, kb_id, title, text, ts_rank(tsv, query) AS rank FROM kb_chunk, websearch_to_tsquery('english', %s) AS query WHERE tsv @@ query ORDER BY rank DESC LIMIT %s",(search_text,n))
+        rows=(cursor.fetchall())
     final=[]
     for i in rows:
         res={}
@@ -90,7 +89,6 @@ def keyword_search(question,n=10):
         res["text"]=i[3]
         res["rank"]=i[4]
         final.append(res)
-    connection.close()
     return final
     
 def search_kb(question,n=5):
@@ -126,7 +124,7 @@ def search_kb(question,n=5):
 
 if __name__=="__main__":
         
-    question=['my vpn shows error 809 at home','internet keeps cutting out in meeting rooms','how long before my password expires','how do I order a new monitor','what does Event ID 4740 mean','how do I reinstall the PVP-TAP-v9 adapter','what are the Infoblox DNS server IPs']
+    """question=['my vpn shows error 809 at home','internet keeps cutting out in meeting rooms','how long before my password expires','how do I order a new monitor','what does Event ID 4740 mean','how do I reinstall the PVP-TAP-v9 adapter','what are the Infoblox DNS server IPs']
     for q in question:
         print("\n" + q)
         result=answer_question(q)
@@ -134,6 +132,8 @@ if __name__=="__main__":
             print(result["answer"])
             print(result["sources"])
         else:
-            break
+            break"""
+    
+    pool.close()
 
     
